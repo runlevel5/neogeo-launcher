@@ -4,7 +4,7 @@ The version is kept in `VERSION`, raised for every release and shown in the libr
 `neogeo-launcher --version`. Release tags are `v<version>`; the AppImage is named
 `NeoGeoLauncher-<version>-x86_64.AppImage`.
 
-## 0.16 – unreleased
+## 0.16 – 2026-12-07
 
 - Sound: commands reach the sound CPU at the right moment within the picture line, and it can hold them back
   as on the hardware. In Windjammers sound effects stopped the music or went missing (issue #8).
