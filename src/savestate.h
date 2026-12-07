@@ -32,6 +32,7 @@ void st_fail(ngstate_t *s);               /* the data does not fit: abort the lo
 void recomp_state(ngstate_t *s);
 void recomp_state_loaded(void);           /* after everything else is restored: rebuild the dispatch tables */
 void sound_state(ngstate_t *s);
+void sound_state_tail(ngstate_t *s);
 void hle_state(ngstate_t *s);
 void hle_state_tail(ngstate_t *s);
 void cart_prot_state(ngstate_t *s);

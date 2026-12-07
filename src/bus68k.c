@@ -45,7 +45,14 @@ int ngl_irq_vector(int level)
     default: return 24 + level;
     }
 }
-int ngl_int_ack(int level) { return ngl_irq_vector(level); }
+int ngl_irq_boundary_pos(void);
+int ngl_irq_wait_cycles(int pos);
+void ngl_musashi_use_cycles(int c);
+int ngl_int_ack(int level)
+{
+    ngl_musashi_use_cycles(ngl_irq_wait_cycles(ngl_irq_boundary_pos()));   /* E clock sync (main.c) */
+    return ngl_irq_vector(level);
+}
 
 void m68k_update_irq(void)
 {
@@ -158,7 +165,7 @@ void bus_write8(uint32_t a, uint8_t v)
     if (a < 0x200000) { WATCH("w8", a, v); ng->ram[a] = v; return; }
     switch (a >> 16) {
     case 0x30: if ((a & 0xFF) == 0x01) hle_watchdog_kick(); return; /* $300001: watchdog */
-    case 0x32: if (!(a & 1)) sound_write_cmd(v); return;
+    case 0x32: if (!(a & 1)) sound_write_cmd_at(v, ngl_line_pos()); return;
     case 0x38: return;
     case 0x3A:
         switch (a & 0x1F) {
@@ -175,6 +182,7 @@ void bus_write8(uint32_t a, uint8_t v)
     case 0x3C: video_lspc_write(a & ~1, (uint16_t)(v << 8 | v)); return;
     }
     if (a >= 0x400000 && a < 0x800000) {
+        video_pal_log(ng->pal_bank, (int)((a >> 1) & 0xFFF));
         uint16_t *p = &ng->pal[ng->pal_bank][(a >> 1) & 0xFFF];
         *p = (a & 1) ? (uint16_t)((*p & 0xFF00) | v) : (uint16_t)((*p & 0xFF) | v << 8);
         return;
@@ -222,7 +230,7 @@ void bus_write16(uint32_t a, uint16_t v)
     }
     if (a < 0x200000) { WATCH("w16", a, v); wr16(&ng->ram[a], v); return; }
     if (ngl_mvs && a >= 0xD00000 && a < 0xE00000) { if (!ngl_sram_locked) wr16(&ngl_sram[a & 0xFFFF], v); return; }
-    if (a >= 0x400000 && a < 0x800000) { ng->pal[ng->pal_bank][(a >> 1) & 0xFFF] = v; return; }
+    if (a >= 0x400000 && a < 0x800000) { video_pal_log(ng->pal_bank, (int)((a >> 1) & 0xFFF)); ng->pal[ng->pal_bank][(a >> 1) & 0xFFF] = v; return; }
     if ((a >> 16) == 0x3C) { video_lspc_write(a, v); return; }
     if (a >= 0xE00000 && a < 0xF00000 && ng->upload_area == 0) {
         wr16(&ng->spr[(ng->spr_bank & 3) * 0x100000 + (a & 0xFFFFF)], v);
@@ -236,7 +244,7 @@ void bus_write16(uint32_t a, uint16_t v)
         cdc_write8(a + 1, (uint8_t)v);
         return;
     }
-    if ((a >> 16) == 0x32) { sound_write_cmd(v >> 8); return; }
+    if ((a >> 16) == 0x32) { sound_write_cmd_at(v >> 8, ngl_line_pos()); return; }
     bus_write8(a, v >> 8);
     bus_write8(a + 1, (uint8_t)v);
 }

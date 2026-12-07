@@ -1,6 +1,6 @@
 /* Neo Geo Launcher - frontend + frame loop (Neo Geo CD and cartridge sets).
  * Usage: neogeo-launcher                     library frontend (gui.cpp)
- *        neogeo-launcher <disc.cue|disc.chd|set.zip> [options]
+ *        neogeo-launcher <disc.cue|disc.chd|set.zip|game.neo> [options]
  *   --bios <file>        CD BIOS (data tables only; default: search for neocd_z.rom)
  *   --save-dir <dir>     memory card directory (default: ~/.local/share/neogeo-launcher)
  *   --no-card            start without a memory card
@@ -28,6 +28,7 @@
  *   --learn <dir>        collect interpreter entries and unknown program files in dir/learned.txt
  *                        (automatic in windowed mode with a cached library)
  *   --print-id           print the disc/set id and exit
+ *   --print-wait         print the bus wait states (P-ROM, bank window, card) and exit (translator)
  *   --verify             check every native block against the interpreter (slow)
  *   --profile <file>     log loads and interpreter entries for the recompiler
  *   --export-prg <dir>   store loaded program files for the recompiler
@@ -35,7 +36,8 @@
  *   --export-neo <file>  write the loaded cartridge as a .neo file (reference runs with Geolith) and exit
  *   --press F:KEYS       press keys from frame F for 6 frames (s=start, a,b,c,d, U,D,L,R, o=coin)
  *   --mvs / --aes        cartridge in arcade mode (MVS: coins, credits, title) or home mode (default: settings)
- *   --free-play 0|1      arcade mode: start without credits (default: settings, on) */
+ *   --free-play 0|1      arcade mode: start without credits (default: settings, on)
+ *   --cpu-speed PERCENT  68000 overclock, 100-400 (default: game settings, 100 = original) */
 #include "ngcd.h"
 #include "savestate.h"
 #include "m68k.h"
@@ -59,6 +61,66 @@
 
 static NGCD machine;
 int ngl_int_carry;
+static int ngl_int_seg;                  /* interpreter: start of the running segment in the line */
+int ngl_seg_break;
+int ngl_cyc_line = M68K_CYC_PER_LINE;   /* the 68000's own cycles per line (overclock), see ngcd.h */
+void ngl_set_cpu_speed(int percent)
+{
+    if (percent < 100) percent = 100;
+    if (percent > 400) percent = 400;
+    ngl_cyc_line = M68K_CYC_PER_LINE * percent / 100;
+}
+/* Interrupt acknowledge on cartridge systems: the board answers with VPA (autovector), so the 68000 waits for its
+   E clock (clock / 10, free running since reset); the handler starts on a fixed E phase. Measured on fx68k (the
+   cycle exact 68000 of the MiSTer cores): 44 + ((5 - b) mod 10) cycles, b = instruction boundary in cycles since
+   reset. The Neo Geo CD answers with a vector (DTACK): always 44. pos = boundary within the line in the 68000's
+   own cycles. */
+int ngl_irq_wait_cycles(int pos)
+{
+    if (ng->sys != SYS_AES) return 0;
+    int64_t b = ((int64_t)ng->frame * LINES_PER_FRAME + ng->vpos) * ngl_cyc_line + pos;
+    int w = (int)((5 - b) % 10);
+    return w < 0 ? w + 10 : w;
+}
+/* Bus wait states of the cartridge (C1: ROMWAIT for the P-ROM $000000-$0FFFFF, PWAIT for the bank window
+   $200000-$2FFFFF, memory card $800000-$BFFFFF always 1). The boards differ; values per set as in the MiSTer
+   core's romsets.xml (rom_wait / p_wait), all other sets full speed. Counted per bus cycle by Musashi
+   (m68kcpu.c) and the translated code (bus.h, emit.c), checked against fx68k with wait states. */
+static const struct { const char *set; unsigned char rom, port; } cart_waits[] = {
+    { "kof94", 1, 1 }, { "ncombat", 1, 0 }, { "ncommand", 1, 0 },
+    { "fatfury3", 0, 1 }, { "kof95h", 0, 1 }, { "kof96h", 0, 1 }, { "kof97", 0, 1 }, { "rbff2", 0, 1 },
+    { "kof98h", 0, 1 }, { "kof99", 0, 1 }, { "kof2000", 0, 1 }, { "kof2000n", 0, 1 }, { "kof2001h", 0, 1 },
+};
+int ngl_wait_rom, ngl_wait_port, ngl_wait_card;
+void ngl_wait_set(const unsigned char wz[16]);
+static void ngl_wait_setup(const char *set, bool cart)
+{
+    unsigned char wz[16] = { 0 };
+    ngl_wait_rom = ngl_wait_port = 0;
+    ngl_wait_card = cart ? 1 : 0;
+    for (size_t i = 0; cart && i < sizeof cart_waits / sizeof cart_waits[0]; i++)
+        if (!strcasecmp(set, cart_waits[i].set)) { ngl_wait_rom = cart_waits[i].rom; ngl_wait_port = cart_waits[i].port; }
+    wz[0] = (unsigned char)ngl_wait_rom; wz[2] = (unsigned char)ngl_wait_port;
+    for (int i = 8; i < 12; i++) wz[i] = (unsigned char)ngl_wait_card;
+    ngl_wait_set(wz);
+}
+int ngl_musashi_boundary_pos(void);
+int ngl_irq_boundary_pos(void)   /* Musashi is taking an interrupt (interpreter, or a section of it) */
+{
+    return (recomp_active() ? recomp_line_now() : ngl_int_seg + ngl_int_carry) + ngl_musashi_boundary_pos();
+}
+
+/* ngl_int_seg / ngl_int_carry and the recompiler's line counters are in the 68000's own cycles */
+int ngl_line_pos(void)
+{
+    return ngl_pos_of(recomp_active() ? recomp_line_pos() : ngl_int_seg + ngl_int_carry + ngl_musashi_insn_pos());
+}
+void ngl_seg_request_break(void)
+{
+    ngl_seg_break = 1;
+    if (recomp_active()) recomp_request_exit();
+    else m68k_end_timeslice();
+}
 NGCD *ng = &machine;
 double ngl_master_clock = MASTER_CLOCK_HOME;
 bool ngl_mvs, ngl_free_play = true;
@@ -220,6 +282,69 @@ static void random_input(void)
     ng->in_p1 = (uint8_t)rin; ng->in_status = rst;
 }
 
+/* ---------- raster timer ---------------------------------------------------
+ * The LSPC counts the timer with the 6 MHz pixel clock, whether its interrupt is enabled or not, and raises
+ * the interrupt R+1 pixels after loading the reload value R (lspc_timer.v of the MiSTer core, transcribed
+ * from the LSPC2 die by Furrtek: counter loaded with ~R counts up, the carry raises the interrupt and, in
+ * mode bit 7, reloads). Lines start where the line counter steps (pixel counter $100), which is also where
+ * VBlank starts (BNK, line $1F0). Reloads: writing REG_TIMERLOW (mode bit 5) loads 2 pixels after the write
+ * (E10/E20/E32); at VBlank (mode bit 6) at the next fall of pixel counter bit 8 plus the K18/E16/E36/E46
+ * stages, 271 pixels into the first VBlank line. The interrupt reaches the 68000 one pixel after the counter
+ * expires (IPL latch). Checked against a Verilator simulation of the core (tools/lspc_sim). ng->timer_count holds the pixels from the start of the
+ * current line until the counter expires; the 68000 runs up to each expiry, so the interrupt arrives
+ * within the line as on the hardware (12 MHz: 2 cycles per pixel). */
+#define TIMER_VBL_RELOAD_PX 271
+
+/* 68000 up to line position pos; the interpreter splits like recomp_run_to */
+static void run_68k_to(int pos)
+{
+    pos = ngl_raw_of(pos);
+    if (recomp_active()) { recomp_run_to(pos); return; }
+    int run = pos - ngl_int_seg - ngl_int_carry;
+    int used = run > 0 ? m68k_execute(run) : 0;
+    int p = ngl_int_seg + ngl_int_carry + used;
+    if (p >= pos) { ngl_int_seg = pos; ngl_int_carry = p - pos; }
+    else { ngl_int_seg = p; ngl_int_carry = 0; }            /* stopped early (ngl_seg_break) */
+}
+
+static int line_now_raw(void) { return recomp_active() ? recomp_line_now() : ngl_int_seg + ngl_int_carry; }
+static int line_now(void) { return ngl_pos_of(line_now_raw()); }
+
+static void run_line_68k(int line)
+{
+    if (recomp_active()) recomp_line_begin();
+    ngl_int_seg = 0;
+    video_line_begin();
+    bool vbl_reload = line == VBLANK_LINE;
+    for (;;) {
+        int ev = M68K_CYC_PER_LINE;
+        int64_t t = (ng->timer_count + 1) * 2;     /* the interrupt line follows one pixel later */
+        if (t < ev) ev = t < 0 ? 0 : (int)t;
+        if (vbl_reload && TIMER_VBL_RELOAD_PX * 2 < ev) ev = TIMER_VBL_RELOAD_PX * 2;
+        ngl_seg_break = 0;
+        run_68k_to(ev);
+        ngl_seg_break = 0;
+        int now = line_now();
+        if (vbl_reload && TIMER_VBL_RELOAD_PX * 2 <= now) {
+            vbl_reload = false;
+            if (ng->lspc_mode & 0x40) ng->timer_count = TIMER_VBL_RELOAD_PX + (int64_t)ng->timer_reload + 1;
+        }
+        if ((ng->timer_count + 1) * 2 <= now) {
+            if (ng->lspc_mode & 0x10) {
+                video_log_irq((int)ng->timer_count + 1);
+                ng->irq_pending |= 1 << IRQ_TIMER;  /* raster timer: level 3, vector $64 */
+                m68k_update_irq();
+            }
+            /* without auto reload the 32-bit counter wraps and expires again after 2^32 pixels */
+            ng->timer_count += (ng->lspc_mode & 0x80) ? (int64_t)ng->timer_reload + 1 : (int64_t)1 << 32;
+        }
+        if (now >= M68K_CYC_PER_LINE && (ng->timer_count + 1) * 2 > now && !vbl_reload) break;
+    }
+    /* the overhang into the next line counts from the line end, also when the last segment ended earlier */
+    if (!recomp_active()) ngl_int_carry = line_now_raw() - ngl_cyc_line;
+    ng->timer_count -= 384;
+}
+
 /* ---------- one frame ---------------------------------------------------- */
 static void run_frame(void)
 {
@@ -230,22 +355,7 @@ static void run_frame(void)
             if (ng->lspc_mode & 0x40) ng->timer_count = ng->timer_reload + 1;
             m68k_update_irq();
         }
-        if (recomp_active()) recomp_run(M68K_CYC_PER_LINE);
-        else {                                    /* carry over the overhang as in native mode */
-            extern int ngl_int_carry; int carry = ngl_int_carry;
-            int run = M68K_CYC_PER_LINE - carry;
-            int used = run > 0 ? m68k_execute(run) : 0;
-            ngl_int_carry = used - run;
-        }
-        if (ng->lspc_mode & 0x10) {
-            ng->timer_count -= 384;
-            if (ng->timer_count <= 0) {
-                ng->irq_pending |= 1 << IRQ_TIMER;  /* raster timer: level 3, vector $64 */
-                m68k_update_irq();
-                if (ng->lspc_mode & 0x80) ng->timer_count += ng->timer_reload + 1;
-                else ng->timer_count = INT64_MAX / 2;
-            }
-        }
+        run_line_68k(line);
         {   /* diagnostics: NGL_LINELOG=file logs the PC at the end of each line */
             static FILE *ll; static int ll_init;
             if (!ll_init) { ll_init = 1; const char *e = getenv("NGL_LINELOG"); if (e) ll = fopen(e, "w"); }
@@ -259,8 +369,7 @@ static void run_frame(void)
             recomp_set_reset_deficit(rc);
         }
         sound_run_line();
-        if (line >= FIRST_VIS_LINE && line < FIRST_VIS_LINE + SCREEN_H)
-            video_render_line(line, &framebuf[(line - FIRST_VIS_LINE) * SCREEN_W]);
+        video_line_end(line, framebuf);
     }
     video_end_frame();
     hle_frame();
@@ -362,12 +471,14 @@ int gui_main(const char *argv0);   /* gui.cpp: library frontend */
 int  present_open(const char *game_path, int scale, bool fullscreen);
 void present_event(const SDL_Event *e);
 bool present_menu_active(void);
+void present_cursor_sync(void);
 void present_toggle_menu(void);
 void present_toggle_fullscreen(void);
 int  present_frame(const uint32_t *fb, int w, int h);
 int  present_volume(void);
 void present_close(void);
-void present_game_settings(const char *game_path, int *region, int dip[10], int count[2], int *mvs, int *free_play);
+void present_game_settings(const char *game_path, int *region, int dip[10], int count[2], int *mvs, int *free_play,
+                           int *cpu_speed);
 int  present_state_slot(void);
 void present_state_slot_step(int d);
 void present_state_done(int action, bool ok, const char *msg);
@@ -383,8 +494,9 @@ int main(int argc, char **argv)
     if (argc == 1 || (argc == 2 && !strcmp(argv[1], "--gui"))) return gui_main(argv[0]);
     if (argc == 2 && !strcmp(argv[1], "--version")) { printf("Neo Geo Launcher %s\n", NGL_VERSION); return 0; }
     bool fullscreen = false;
-    int region_cli = 0, mvs_cli = -1, free_play_cli = -1;
+    int region_cli = 0, mvs_cli = -1, free_play_cli = -1, cpu_cli = -1;
     const char *disc = NULL, *lo = NULL, *bios = NULL, *recomp_lib = NULL, *profile_path = NULL;
+    bool print_wait = false;
     bool force_interp = false, print_id = false, print_dips = false, auto_recomp = true;
     const char *extract_dir = NULL, *learn_dir = NULL, *export_neo = NULL;
     int scale = 3;
@@ -411,9 +523,11 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--no-auto-recomp")) auto_recomp = false;
         else if (!strcmp(argv[i], "--learn") && i + 1 < argc) learn_dir = argv[++i];
         else if (!strcmp(argv[i], "--print-id")) print_id = true;
+        else if (!strcmp(argv[i], "--print-wait")) print_wait = true;
         else if (!strcmp(argv[i], "--print-dips")) print_dips = true;
         else if (!strcmp(argv[i], "--export-neo") && i + 1 < argc) export_neo = argv[++i];
         else if (!strcmp(argv[i], "--mvs")) mvs_cli = 1;
+        else if (!strcmp(argv[i], "--cpu-speed") && i + 1 < argc) cpu_cli = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--aes")) mvs_cli = 0;
         else if (!strcmp(argv[i], "--free-play") && i + 1 < argc) free_play_cli = atoi(argv[++i]) != 0;
         else if (!strcmp(argv[i], "--region") && i + 1 < argc) {
@@ -452,33 +566,35 @@ int main(int argc, char **argv)
         else disc = argv[i];
     }
     if (!disc) {
-        fprintf(stderr, "usage: %s <disc.cue|disc.chd|set.zip> [--lo 000-lo.lo] [--scale N] [--trace] [--headless N] [--shot F:x.ppm] [--press F:keys]\n", argv[0]);
+        fprintf(stderr, "usage: %s <disc.cue|disc.chd|set.zip|game.neo> [--lo 000-lo.lo] [--scale N] [--trace] [--headless N] [--shot F:x.ppm] [--press F:keys]\n", argv[0]);
         return 1;
     }
-    if (!headless && !print_id && !print_dips && !extract_dir && !profile_path) {
+    if (!headless && !print_id && !print_wait && !print_dips && !extract_dir && !profile_path) {
         /* windowed play: region and soft DIPs from the launcher settings (settings.h), unless given here */
-        int reg, dip[10], cnt[2], mvs, free_play;
-        present_game_settings(disc, &reg, dip, cnt, &mvs, &free_play);
+        int reg, dip[10], cnt[2], mvs, free_play, cpu;
+        present_game_settings(disc, &reg, dip, cnt, &mvs, &free_play, &cpu);
+        if (cpu_cli < 0) cpu_cli = cpu;
         if (!region_cli) ng->region = reg;
         if (mvs_cli < 0) mvs_cli = mvs;
         if (free_play_cli < 0) free_play_cli = free_play;
         for (int i = 0; i < 10; i++) if (ng->dip_opt[i] < 0 && dip[i] >= 0) ng->dip_opt[i] = dip[i];
         for (int i = 0; i < 2; i++) if (ng->dip_count[i] < 0 && cnt[i] >= 0) ng->dip_count[i] = cnt[i];
     }
+    if (cpu_cli > 0) ngl_set_cpu_speed(cpu_cli);
     static char auto_lib[1024];
     size_t dl = strlen(disc);
-    bool cart = dl > 4 && !strcasecmp(disc + dl - 4, ".zip");
+    bool cart = dl > 4 && (!strcasecmp(disc + dl - 4, ".zip") || !strcasecmp(disc + dl - 4, ".neo"));
     if (cart) {                                   /* cartridge set (AES/MVS game, home or arcade mode) */
         if (!cart_load(disc)) { fprintf(stderr, "could not load cartridge set\n"); return 1; }
         ngl_mvs = mvs_cli > 0;
         if (free_play_cli >= 0) ngl_free_play = free_play_cli != 0;
         if (ngl_mvs) ngl_master_clock = MASTER_CLOCK_MVS;   /* 59.19 Hz, YM2610 at 8 MHz */
-        {   /* set name: the file name without folder and extension (backup data file of the arcade mode) */
-            const char *b = disc + dl;
-            while (b > disc && b[-1] != '/' && b[-1] != '\\') b--;
-            snprintf(ngl_game_name, sizeof ngl_game_name, "%.*s", (int)(disc + dl - 4 - b), b);
-        }
+        /* set name (wait states, backup data file of the arcade mode): the ZIP's name, or the set a .neo file was
+           identified as */
+        snprintf(ngl_game_name, sizeof ngl_game_name, "%s", cart_set_name());
+        ngl_wait_setup(ngl_game_name, true);
         if (print_id) { printf("%08x\n", cart_id()); return 0; }
+        if (print_wait) { printf("%d %d %d\n", ngl_wait_rom, ngl_wait_port, ngl_wait_card); return 0; }
         if (export_neo) {   /* reference runs with Geolith, which loads .neo files (stays local) */
             FILE *f = fopen(export_neo, "wb");
             if (!f) { fprintf(stderr, "cannot write %s\n", export_neo); return 1; }
@@ -513,6 +629,7 @@ int main(int argc, char **argv)
     } else {
     if (!disc_open(disc)) { fprintf(stderr, "could not read disc\n"); return 1; }
     if (print_id) { printf("%08x\n", disc_id()); return 0; }
+    if (print_wait) { printf("0 0 0\n"); return 0; }
     if (extract_dir) {   /* for the static recompilation of all program files (stays local) */
         static uint8_t buf[0x200000]; int n = 0;
         for (int i = 0; i < disc_file_count(); i++) {
@@ -532,7 +649,7 @@ int main(int argc, char **argv)
     }
     /* only a game that is played translates and learns; queries (--print-dips from the library's game settings,
        --print-id, exports) must not start a translation outside the library's queue */
-    if (print_id || print_dips || extract_dir || profile_path || export_neo) auto_recomp = false;
+    if (print_id || print_wait || print_dips || extract_dir || profile_path || export_neo) auto_recomp = false;
     if (!recomp_lib && !force_interp) {   /* look for the game library in the cache */
         uint32_t game_id = cart ? cart_id() : disc_id();
         const char *xdg = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
@@ -585,8 +702,14 @@ int main(int argc, char **argv)
         char ep[1100];
         snprintf(ep, sizeof ep, "%s.load_error", auto_lib);
         if (!recomp_load_library(recomp_lib)) {
-            FILE *f = fopen(ep, "w");
-            if (f) { fprintf(f, "%s\n", recomp_load_error()); fclose(f); }
+            if (strstr(recomp_load_error(), "another launcher version")) {
+                /* translated by an older launcher (other cycle counts or interface): translate again */
+                remove(ep);
+                if (auto_recomp && !headless) start_background_recomp(disc, auto_lib, false);
+            } else {
+                FILE *f = fopen(ep, "w");
+                if (f) { fprintf(f, "%s\n", recomp_load_error()); fclose(f); }
+            }
             recomp_lib = NULL;
             learn_dir = NULL;
         } else remove(ep);
@@ -716,6 +839,7 @@ int main(int argc, char **argv)
     while (running) {
         int state_action = 0;                     /* 3 save, 4 load: between two frames */
         SDL_Event e;
+        present_cursor_sync();
         while (SDL_PollEvent(&e)) {
             bool menu_was_open = present_menu_active();   /* an open menu handles its own keys (Esc = back) */
             present_event(&e);
@@ -885,7 +1009,7 @@ int main(int argc, char **argv)
         if (p) { plat_wait(p, &code); plat_free(p); }
         return code;
 #else
-        execv("/proc/self/exe", argv);
+        execv(plat_exe_path(), argv);   /* NGL: plat_exe_path() is /proc/self/exe on Linux, _NSGetExecutablePath on macOS */
         return 1;
 #endif
     }

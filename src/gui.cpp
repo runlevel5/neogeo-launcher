@@ -1,7 +1,7 @@
 /* Library frontend (Dear ImGui + SDL2). Runs when neogeo-launcher is started without a game argument.
  *
  * - ROM folders from ~/.config/neogeo-launcher/launcher.ini are scanned for Neo Geo CD images (.chd/.cue)
- *   and cartridge sets (.zip, checked with cart_probe()).
+ *   and cartridge sets (.zip and .neo, checked with cart_probe()).
  * - Every game has a cache id (neogeo-launcher <game> --print-id, computed in the background and remembered
  *   in ~/.cache/neogeo-launcher/library_ids.tsv). The status comes from the cache directory:
  *   game.so = native, .running = translation in progress, otherwise the game runs in the interpreter.
@@ -136,6 +136,10 @@ void scan_dir(const std::string &dir, int depth, std::vector<Game> &out)
         g.path = p; g.size = st.st_size; g.mtime = st.st_mtime;
         if (x == "chd" || x == "cue") {
             g.sys = Sys::CD;
+            g.title = stem_of(p);
+        } else if (x == "neo") {                  /* .neo file: the file name as title */
+            if (!cart_probe(p.c_str())) continue;
+            g.sys = Sys::AES;
             g.title = stem_of(p);
         } else if (x == "zip") {
             if (!cart_probe(p.c_str())) continue;
@@ -416,7 +420,8 @@ void enqueue(const std::string &path)
 void mark_duplicates()
 {
     std::map<std::string, int> first;   /* key -> lowest scan order */
-    auto key = [](const Game &g) { return g.sys == Sys::AES ? "set:" + lower(g.set) : g.id.empty() ? "" : "cd:" + g.id; };
+    /* ZIPs by set name (clones may share a P-ROM), .neo files and CDs by id once it is known */
+    auto key = [](const Game &g) { return g.sys == Sys::AES && !g.set.empty() ? "set:" + lower(g.set) : g.id.empty() ? "" : (g.sys == Sys::CD ? "cd:" : "neo:") + g.id; };
     for (auto &g : g_games) {
         std::string k = key(g);
         if (k.empty()) continue;
@@ -661,7 +666,7 @@ void settings_page()
                 pop_to(depth);
                 ui.say("FOLDER ADDED: " + d);
             });
-        }, "CD images (.chd, .cue) and cartridge sets (.zip, MAME/FBNeo naming)"));
+        }, "CD images (.chd, .cue), cartridge sets (.zip, MAME/FBNeo naming) and .neo files"));
         rows.push_back(neoui::header("GAMES"));
         rows.push_back(neoui::choice("DEFAULT REGION", { "JAPAN", "USA", "EUROPE" }, []() { return g_cfg.region; },
                                      [](int v) { g_cfg.region = v; save_settings(); }, "language, texts and censorship; per game in the game options"));
@@ -731,9 +736,15 @@ void game_settings_page(const std::string &path)
         std::vector<Row> rows;
         rows.push_back(neoui::choice("REGION", { "DEFAULT", "JAPAN", "USA", "EUROPE" }, [gs]() { return gs->region + 1; },
                                      [g, gs](int v) { gs->region = v - 1; save_game_settings(g, *gs); }, "language, texts and censorship"));
+        rows.push_back(neoui::choice("CPU SPEED", ngl::cpu_speed_names(), [gs]() { return ngl::cpu_speed_index(gs->cpu_speed); },
+                                     [g, gs](int v) { gs->cpu_speed = ngl::cpu_speed_values()[(size_t)v]; save_game_settings(g, *gs); },
+                                     "overclock against slowdown; not as on the hardware"));
         if (g.sys == Sys::AES)
-            rows.push_back(neoui::choice("SYSTEM", { "DEFAULT", "HOME (AES)", "ARCADE (MVS)" }, [gs]() { return gs->system + 1; },
-                                         [g, gs](int v) { gs->system = v - 1; save_game_settings(g, *gs); },
+            /* shown: the game's own choice, else the launcher setting; a choice equal to the launcher setting is
+               not stored, so the game keeps following it */
+            rows.push_back(neoui::choice("SYSTEM", { "HOME (AES)", "ARCADE (MVS)" },
+                                         [gs]() { return gs->system >= 0 ? gs->system : (g_cfg.mvs ? 1 : 0); },
+                                         [g, gs](int v) { gs->system = v == (g_cfg.mvs ? 1 : 0) ? -1 : v; save_game_settings(g, *gs); },
                                          "home console or arcade board (coins, credits, attract mode)"));
         if (di->opts.empty() && di->counts.empty()) rows.push_back(neoui::header("NO SOFT DIP SETTINGS"));
         for (auto &c : di->counts) {
@@ -796,7 +807,7 @@ void game_options_page(const std::string &path)
         Game g = game_copy(path);
         std::vector<Row> rows;
         rows.push_back(neoui::action("PLAY", [path]() { play(path, false); }));
-        rows.push_back(neoui::page_row("GAME SETTINGS", [path]() { game_settings_page(path); }, "region, system and soft DIPs"));
+        rows.push_back(neoui::page_row("GAME SETTINGS", [path]() { game_settings_page(path); }, "region, system, CPU speed and soft DIPs"));
         rows.push_back(neoui::choice("FAVOURITE", { "NO", "YES" }, [g]() { return g.favourite ? 1 : 0; }, [path](int v) {
             Game gg = game_copy(path);
             GameSettings gs = load_game_settings(gg);
@@ -991,6 +1002,7 @@ int gui_main(const char *argv0)
     io.IniFilename = nullptr;
     neoui::load_font(plat_exe_dir());
     ImGui_ImplSDL2_InitForSDLRenderer(win, ren);
+    ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;   /* the pointer is ours (hidden in fullscreen) */
     ImGui_ImplSDLRenderer2_Init(ren);
 
     bool done = false;
@@ -1025,6 +1037,11 @@ int gui_main(const char *argv0)
     if (shot && strchr(shot, '@')) { shot_after = atoi(strchr(shot, '@') + 1); shot_path.resize(shot_path.find('@')); }
     while (!done) {
         SDL_Event e;
+        {   /* no mouse input in the launcher: hide the pointer in fullscreen (issue #25) */
+            static int shown = -1;
+            int want = (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN_DESKTOP) ? SDL_DISABLE : SDL_ENABLE;
+            if (want != shown) { SDL_ShowCursor(want); shown = want; }
+        }
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_QUIT) done = true;
             else if (e.type == SDL_CONTROLLERDEVICEADDED) {

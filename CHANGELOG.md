@@ -4,6 +4,38 @@ The version is kept in `VERSION`, raised for every release and shown in the libr
 `neogeo-launcher --version`. Release tags are `v<version>`; the AppImage is named
 `NeoGeoLauncher-<version>-x86_64.AppImage`.
 
+## 0.16 – unreleased
+
+- Sound: commands reach the sound CPU at the right moment within the picture line, and it can hold them back
+  as on the hardware. In Windjammers sound effects stopped the music or went missing (issue #8).
+- Video: sprites follow the video chip's line timing (picked two lines ahead, drawn one line ahead), the
+  raster interrupt arrives within the line, and the line counter no longer reads 8 lines too low. Raster
+  effects and "random" choices that depend on the line counter now behave as on the hardware. Checked against
+  a simulation of the video chips (MiSTer core, LSPC2 by Furrtek, `tools/lspc_sim`), down to every pixel.
+- Video: the FIX layer takes the text map as the chip reads it during the line.
+- Video: long writes to the video chip are timed per word as on the 68000. Some sprites in Samurai Shodown V
+  and Metal Slug 5 showed wrong tiles for single lines.
+- Main CPU timing: instruction times and interrupt acceptance now match the 68000 exactly (checked against
+  the cycle exact fx68k). Games translated by an older version are translated again.
+- Cartridge wait states: games whose boards slow down program ROM or bank accesses (The King of Fighters '94,
+  '97, '99, 2000, Real Bout Fatal Fury 2 and a few others) now run at that speed.
+- Sound: the sound chip's timers run without a pause, as on the hardware. Music in some games played slightly
+  too slow.
+- New per game setting CPU speed: overclocks the main CPU against slowdown, for example in Metal Slug 2
+  (issue #10). Off by default, as it is not like the hardware.
+- `.neo` files are supported (issues #1, #12). The launcher finds the matching MAME set by checksum, so
+  protection, settings and translations work as with the ZIP. BIOS files may also lie loose in the ROM folder.
+- The King of Fighters 2002: the text layer showed garbage (issue #20).
+- Neo Drift Out returned to the title after the practice stage (issue #19).
+- The mouse pointer is hidden in fullscreen (issue #25).
+- Game settings: System offers only Home (AES) and Arcade (MVS); its preset is the launcher setting.
+- Main CPU: an interrupt that a status register write allows is taken at once, also at the end of a time
+  slice, as on the 68000.
+- The zoom table `000-lo.lo` is also taken from `neogeo.zip`/`aes.zip` or a loose file. Sets without it used
+  an approximation, and shrunk sprites looked slightly different.
+- AppImage portable mode is described in the manual (issue #15).
+- macOS: the launcher and the translator build and run there (pull request #17, contributed).
+
 ## 0.15 – 2026-12-06
 
 - New manual `docs/MANUAL.md` (menus, controls, command line, adding games to Steam), linked from the README

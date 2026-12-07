@@ -25,6 +25,22 @@ extern double ngl_master_clock;
 #define YM_CLOCK          (MASTER_CLOCK / 3)
 #define LINES_PER_FRAME   264
 #define M68K_CYC_PER_LINE 768          /* 384 Pixel * 2 */
+/* optional 68000 overclock (per game setting, off = 100 %): the 68000 gets ngl_cyc_line cycles per line, video,
+   timer, sound and Z80 keep the real timing. Positions handed to them are line positions in real 68000 cycles
+   (0..767); ngl_pos_of / ngl_raw_of convert from / to the 68000's own cycles. */
+extern int ngl_cyc_line;
+static inline int ngl_pos_of(int raw)
+{
+    if (ngl_cyc_line == M68K_CYC_PER_LINE) return raw;
+    int64_t n = (int64_t)raw * M68K_CYC_PER_LINE;
+    return (int)(n >= 0 ? n / ngl_cyc_line : -((-n + ngl_cyc_line - 1) / ngl_cyc_line));
+}
+static inline int ngl_raw_of(int pos)   /* first own cycle at or after line position pos (pos >= 0) */
+{
+    if (ngl_cyc_line == M68K_CYC_PER_LINE) return pos;
+    return (int)(((int64_t)pos * ngl_cyc_line + M68K_CYC_PER_LINE - 1) / M68K_CYC_PER_LINE);
+}
+void ngl_set_cpu_speed(int percent);   /* 100 = original; takes effect at the next line */
 #define Z80_CYC_PER_LINE  256
 #define SCREEN_W          320
 #define SCREEN_H          224
@@ -136,6 +152,10 @@ int      ngl_irq_vector(int level);
 
 /* video.c */
 void video_init(const char *lo_rom_path);
+void video_line_begin(void);              /* start of a raster line (VRAM write log) */
+void video_line_end(int vpos, uint32_t *framebuf);   /* output vpos, render vpos+1, parse vpos+2 */
+void video_log_irq(int px);                /* diagnostics (NGL_LSPCLOG): timer interrupt raised */
+void video_pal_log(int bank, int idx);     /* before a palette write: time it within the line */
 void video_render_line(int vpos, uint32_t *fb);
 uint16_t video_lspc_read(uint32_t a);
 void video_lspc_write(uint32_t a, uint16_t v);
@@ -154,7 +174,8 @@ int    disc_file_count(void);
 const char *disc_file_name(int i);
 
 /* cart.c */
-bool     cart_load(const char *zip_path);
+bool     cart_load(const char *path);          /* MAME/FBNeo ZIP or .neo file */
+const char *cart_set_name(void);               /* MAME set name of the loaded cartridge (.neo: identified) */
 uint32_t cart_bank_offset(void);
 void     cart_set_bank(uint32_t n);
 void     cart_set_bank_base(uint32_t base);
@@ -165,7 +186,7 @@ const char *cart_title(const char *set, const char **year, const char **maker);
 bool     cart_probe(const char *zip_path);
 /* cart_prot.c */
 bool     cart_prot_known(const char *set);
-void     cart_prot_load(const char *set);
+void     cart_prot_load(const char *set, bool decrypted);
 extern int cart_fix_banktype;
 void     cart_prot_reset(void);
 bool     cart_prot_read16(uint32_t a, uint16_t *v);
@@ -189,6 +210,12 @@ void sound_init(void);
 void sound_reset_z80(void);
 void sound_run_line(void);              /* one raster line of Z80 + YM */
 void sound_write_cmd(uint8_t cmd);
+void sound_write_cmd_at(uint8_t cmd, int pos68k);   /* 68000 write: reaches the Z80 at that point of the line */
+int  ngl_line_pos(void);                           /* 68000 cycle position in the current line (end of the
+                                                      current instruction), the same in both execution modes */
+int  ngl_musashi_insn_pos(void);
+extern int ngl_seg_break;                          /* set: the 68000 run stops after the current instruction */
+void ngl_seg_request_break(void);                  /* the next line event changed (raster timer write) */
 int  sound_fetch(int16_t *out, int max_frames); /* 44.1 kHz Stereo */
 int  sound_output_rate(void);
 void sound_end_frame(void);

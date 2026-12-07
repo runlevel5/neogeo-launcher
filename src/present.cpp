@@ -9,8 +9,15 @@
  * - The menu (Select+Start on a gamepad, Esc or F1 on the keyboard) pauses the game and offers shader, video,
  *   audio and game settings; settings are shared with the library frontend (settings.h). */
 #define GL_GLEXT_PROTOTYPES 1
+#ifdef __APPLE__
+/* NGL macOS: GL lives in the OpenGL framework; silencing the 10.14 deprecation notices keeps
+ * the build output readable (OpenGL still works on every macOS that runs SDL2) */
+#define GL_SILENCE_DEPRECATION 1
+#include <OpenGL/gl3.h>
+#else
 #include <GL/gl.h>
 #include <GL/glext.h>
+#endif
 #ifdef _WIN32
 /* Windows' opengl32.dll exports only OpenGL 1.1; the framebuffer functions come from the driver */
 static PFNGLGENFRAMEBUFFERSPROC p_glGenFramebuffers;
@@ -64,12 +71,14 @@ const char *cart_title(const char *set, const char **year, const char **maker);
 int present_open(const char *game_path, int scale, bool fullscreen);
 void present_event(const SDL_Event *e);
 bool present_menu_active(void);
+void present_cursor_sync(void);
 void present_toggle_menu(void);
 void present_toggle_fullscreen(void);
 int present_frame(const uint32_t *fb, int w, int h);
 int present_volume(void);
 void present_close(void);
-void present_game_settings(const char *game_path, int *region, int dip[10], int count[2], int *mvs, int *free_play);
+void present_game_settings(const char *game_path, int *region, int dip[10], int count[2], int *mvs, int *free_play,
+                           int *cpu_speed);
 const NglInputMap *present_input_map(void);
 int present_frame_rate_mode(void);
 double present_refresh_hz(void);
@@ -878,6 +887,9 @@ void game_page()
         std::vector<Row> rows;
         rows.push_back(neoui::choice("REGION", { "DEFAULT", "JAPAN", "USA", "EUROPE" }, []() { return gcfg.region + 1; },
                                      [](int v) { gcfg.region = v - 1; game_dirty = true; }, "language, texts and censorship"));
+        rows.push_back(neoui::choice("CPU SPEED", ngl::cpu_speed_names(), []() { return ngl::cpu_speed_index(gcfg.cpu_speed); },
+                                     [](int v) { gcfg.cpu_speed = ngl::cpu_speed_values()[(size_t)v]; ngl_set_cpu_speed(gcfg.cpu_speed); menu_dirty = true; },
+                                     "overclock against slowdown; not as on the hardware, takes effect at once"));
         if (dips.empty()) rows.push_back(neoui::header("NO SOFT DIP SETTINGS"));
         for (auto &o : dips) {
             DipOpt *op = &o;
@@ -969,7 +981,7 @@ void main_page()
                 return std::string(n ? n : "");
             });
         }, "keys and gamepad buttons of both players"));
-        rows.push_back(neoui::page_row("GAME SETTINGS", []() { game_page(); }, "region and soft DIPs"));
+        rows.push_back(neoui::page_row("GAME SETTINGS", []() { game_page(); }, "region, CPU speed and soft DIPs"));
         rows.push_back(neoui::action("RESTART GAME", []() { menu_action = 2; }));
         rows.push_back(neoui::action("QUIT TO LIBRARY", []() { menu_action = 1; }));
         rows.push_back(neoui::action("QUIT LAUNCHER", []() { menu_action = 5; }, "close the game and the library"));
@@ -1041,13 +1053,15 @@ void test_shot()
 } // namespace
 
 /* ---------- C interface for main.c --------------------------------------------------- */
-void present_game_settings(const char *game_path, int *region, int dip[10], int count[2], int *mvs, int *free_play)
+void present_game_settings(const char *game_path, int *region, int dip[10], int count[2], int *mvs, int *free_play,
+                           int *cpu_speed)
 {
     ngl::Settings s = ngl::load_settings();
     ngl::GameSettings g = ngl::load_game_settings(ngl::game_settings_name(game_path));
     *region = g.region >= 0 ? g.region : s.region;
     *mvs = g.system >= 0 ? g.system : s.mvs;
     *free_play = s.free_play;
+    *cpu_speed = g.cpu_speed;
     for (int i = 0; i < 10; i++) dip[i] = g.dip[i];
     for (int i = 0; i < 2; i++) count[i] = g.count[i];
 }
@@ -1097,6 +1111,7 @@ int present_open(const char *game_path, int scale, bool fullscreen)
     io.IniFilename = nullptr;
     neoui::load_font(exe_dir());
     ImGui_ImplSDL2_InitForOpenGL(win, glctx);
+    ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;   /* the pointer is ours (hidden in fullscreen) */
     ImGui_ImplOpenGL3_Init("#version 330");
     apply_shader_settings();
 
@@ -1116,6 +1131,14 @@ void present_event(const SDL_Event *e)
 }
 
 bool present_menu_active(void) { return menu_open; }
+
+/* the launcher has no mouse input: hide the pointer in fullscreen (issue #25); called once per frame */
+void present_cursor_sync(void)
+{
+    static int shown = -1;
+    int want = win && (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN_DESKTOP) ? SDL_DISABLE : SDL_ENABLE;
+    if (want != shown) { SDL_ShowCursor(want); shown = want; }
+}
 
 void present_toggle_menu(void)
 {

@@ -186,6 +186,7 @@ static void machine_state(ngstate_t *s)
     sound_state(s);
     recomp_state(s);
     hle_state_tail(s);   /* optional tail (0.15): BIOS eye-catcher */
+    sound_state_tail(s); /* optional tail (0.16): Z80 NMI gate */
 }
 
 static bool write_file(const char *path, const FileHeader *h, const void *data, size_t n)

@@ -7,6 +7,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -19,6 +20,7 @@ int  plat_mkdir(const char *path);             /* one level; 0 or -1 (also if it
 int  plat_rename(const char *from, const char *to);   /* replaces an existing target */
 bool plat_realpath(const char *path, char *out, size_t n);
 long long plat_mem_total(void);                /* bytes of physical memory, 0 = unknown */
+FILE *plat_fopen(const char *path, const char *mode);   /* UTF-8 path (Windows: _wfopen) */
 int  plat_setenv(const char *name, const char *value);
 int  plat_unsetenv(const char *name);
 const char *plat_strcasestr(const char *hay, const char *needle);

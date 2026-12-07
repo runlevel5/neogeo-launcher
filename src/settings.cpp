@@ -202,6 +202,24 @@ void save_settings(const Settings &s)
     write_atomic(config_dir() + "/launcher.ini", t);
 }
 
+const std::vector<int> &cpu_speed_values()
+{
+    static const std::vector<int> v = { 100, 125, 150, 200, 300 };
+    return v;
+}
+std::vector<std::string> cpu_speed_names()
+{
+    std::vector<std::string> n;
+    for (int p : cpu_speed_values()) n.push_back(p == 100 ? "ORIGINAL" : std::to_string(p) + " %");
+    return n;
+}
+int cpu_speed_index(int percent)
+{
+    const auto &v = cpu_speed_values();
+    for (size_t i = 0; i < v.size(); i++) if (v[i] == percent) return (int)i;
+    return 0;
+}
+
 std::string game_settings_name(const std::string &game_path)
 {
     std::string n = file_stem(game_path);
@@ -221,6 +239,7 @@ GameSettings load_game_settings(const std::string &name)
         else if (k == "shader_mode") gs.shader_mode = std::clamp(i, 0, 2);
         else if (k == "shader") gs.shader = v;
         else if (k == "favourite") gs.favourite = i != 0;
+        else if (k == "cpu_speed") gs.cpu_speed = std::clamp(i, 100, 400);
         else if (k.rfind("param.", 0) == 0) gs.shader_params[k.substr(6)] = (float)atof(v.c_str());
     });
     return gs;
@@ -238,6 +257,7 @@ void save_game_settings(const std::string &name, const std::string &title, const
     snprintf(buf, sizeof buf, "shader_mode=%d\n", gs.shader_mode); t += buf;
     if (!gs.shader.empty()) t += "shader=" + gs.shader + "\n";
     if (gs.favourite) t += "favourite=1\n";
+    if (gs.cpu_speed != 100) { snprintf(buf, sizeof buf, "cpu_speed=%d\n", gs.cpu_speed); t += buf; }
     t += fmt_params(gs.shader_params);
     write_atomic(config_dir() + "/games/" + name + ".ini", t);
 }

@@ -17,7 +17,7 @@ everything generated from them (translated code, caches) stays on your computer.
 
 | System | Games | How they play |
 |---|---|---|
-| **AES** – home console | cartridge sets (ZIP) | home mode, the default for cartridges: options menus, no coins |
+| **AES** – home console | cartridge sets (ZIP or .neo) | home mode, the default for cartridges: options menus, no coins |
 | **MVS** – arcade board | the same cartridge sets | arcade mode: coins and credits (or free play), attract mode, title countdown, high scores kept |
 | **Neo Geo CD** | disc images (CHD, CUE/BIN) | with the CD system's loading, CD audio and memory card |
 
@@ -27,7 +27,7 @@ AES or MVS is chosen globally or per game (see [Home and arcade mode](#home-and-
 
 - **Native game code** – each game is translated once in the background and then runs as compiled code; no
   BIOS file needed
-- **Neo Geo CD and cartridges** – CHD/CUE disc images and MAME/FBNeo ZIP sets
+- **Neo Geo CD and cartridges** – CHD/CUE disc images, MAME/FBNeo ZIP sets and `.neo` files
 - **Library** – gamepad-driven, with filters (favourites, recently played, CD, AES/MVS), play time per game
 - **CRT shaders** – RetroArch slang presets through librashader, crt-guest-advanced, crt-royale and
   crt-aperture bundled, your own presets possible; globally or per game
@@ -153,7 +153,9 @@ Preset* in the in-game menu.
 - **Windows has had less testing than Linux.** This applies above all to graphics drivers, shaders, gamepads
   and sound. Please report any problems you find.
 - **Arcade sticks and other controllers that SDL does not recognise** may not be detected as gamepads.
-- **Not supported:** Windows on ARM, 32-bit systems, macOS and Android.
+- **macOS** builds from source (a contribution, tested by its author on an Intel Mac). There is no macOS
+  package and we do not test it ourselves.
+- **Not supported:** Windows on ARM, 32-bit systems and Android.
 
 ### Reporting a problem
 
@@ -186,8 +188,8 @@ What the launcher still reproduces in software is the hardware the game program 
 with its sprites, the YM2610 sound chip, the Z80 running the game's own sound program, and CD audio. The
 console's system functions (loading, CD audio, memory card, settings) are built in, so no BIOS file is
 needed.
-Optional: with a Neo Geo BIOS file (in the game's ZIP, or `neogeo.zip`/`aes.zip` next to the games),
-cartridge games whose logo is drawn by the BIOS show it. No BIOS code runs; see the
+Optional: with a Neo Geo BIOS file (in the game's ZIP, `neogeo.zip`/`aes.zip` next to the games, or loose in
+the ROM folder), cartridge games whose logo is drawn by the BIOS show it. No BIOS code runs; see the
 [manual](docs/MANUAL.md#bios-file-optional).
 
 ## Accuracy
@@ -195,11 +197,12 @@ cartridge games whose logo is drawn by the BIOS show it. No BIOS code runs; see 
 The aim is the behaviour of the real hardware. Translated code is checked frame by frame against the
 interpreter.
 
-- **CPU speed.** The 68000 runs at its 12 MHz with the exact cycle count of every instruction, and without
-  wait states on the program ROM. On the hardware each cartridge sets those itself (none or one), most of them
-  none; the setting is not part of the ROM data. Slowdowns a game has on the console (Metal Slug X in busy
-  scenes, for example) therefore appear here too – at most a little milder, never stronger. Emulators that
-  add a wait state for every cartridge slow down somewhat more.
+- **CPU speed.** The 68000 runs at its 12 MHz with the exact cycle count of every instruction and of
+  interrupt acceptance. Wait states on the cartridge bus are set per game as in the MiSTer core's list (The
+  King of Fighters '94 has one on every program ROM access, for example; most games have none). Slowdowns a
+  game has on the console (Metal Slug X in busy scenes, for example) therefore appear here too.
+- **Video timing.** Sprites, the raster interrupt and the line counter follow the video chip's timing within
+  each line, checked against a simulation of the chip (the MiSTer core by Furrtek, `tools/lspc_sim`).
 - **"Random" demos.** Many games draw their attract-mode choices (teams, stages, CPU moves) from values that
   depend on that exact timing, such as the current picture line. Their demos can pick differently from a
   real console or an emulator; the game itself is not affected.

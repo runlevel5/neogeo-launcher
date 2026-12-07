@@ -82,6 +82,14 @@ long long plat_mem_total(void)
     return GlobalMemoryStatusEx(&m) ? (long long)m.ullTotalPhys : 0;
 }
 
+FILE *plat_fopen(const char *path, const char *mode)
+{
+    wchar_t *w = wide(path), *m = wide(mode);
+    FILE *f = w && m ? _wfopen(w, m) : NULL;
+    free(w); free(m);
+    return f;
+}
+
 int plat_setenv(const char *name, const char *value) { return _putenv_s(name, value) == 0 ? 0 : -1; }
 int plat_unsetenv(const char *name) { return _putenv_s(name, "") == 0 ? 0 : -1; }
 void plat_sleep_us(long us) { Sleep((DWORD)((us + 999) / 1000)); }
@@ -330,15 +338,25 @@ char *plat_capture(const char *const *argv)
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 static char s_exe[4096], s_dir[4096];
 
 static void exe_paths(void)
 {
     if (s_exe[0]) return;
+#ifdef __APPLE__
+    /* NGL macOS: no /proc; _NSGetExecutablePath may return a symlinked or relative path */
+    uint32_t size = sizeof s_exe;
+    if (_NSGetExecutablePath(s_exe, &size) != 0) { strcpy(s_exe, "neogeo-launcher"); strcpy(s_dir, "."); return; }
+    { char rp[4096]; if (realpath(s_exe, rp)) snprintf(s_exe, sizeof s_exe, "%s", rp); }
+#else
     ssize_t n = readlink("/proc/self/exe", s_exe, sizeof s_exe - 1);
     if (n <= 0) { strcpy(s_exe, "neogeo-launcher"); strcpy(s_dir, "."); return; }
     s_exe[n] = 0;
+#endif
     snprintf(s_dir, sizeof s_dir, "%s", s_exe);
     char *s = strrchr(s_dir, '/');
     if (s && s != s_dir) *s = 0; else strcpy(s_dir, "/");
@@ -361,6 +379,8 @@ long long plat_mem_total(void)
     long pages = sysconf(_SC_PHYS_PAGES), size = sysconf(_SC_PAGESIZE);
     return pages > 0 && size > 0 ? (long long)pages * size : 0;
 }
+FILE *plat_fopen(const char *path, const char *mode) { return fopen(path, mode); }
+
 int plat_setenv(const char *name, const char *value) { return setenv(name, value, 1); }
 int plat_unsetenv(const char *name) { return unsetenv(name); }
 void plat_drives(char out[32]) { out[0] = 0; }

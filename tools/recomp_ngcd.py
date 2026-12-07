@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Static recompilation of a Neo Geo game (local, from the user's own disc or cartridge set).
 
-  recomp_ngcd.py <disc.chd|disc.cue|set.zip> [--work DIR] [--frames N] [--passes K] [--jobs J]
+  recomp_ngcd.py <disc.chd|disc.cue|set.zip|game.neo> [--work DIR] [--frames N] [--passes K] [--jobs J]
 
 Steps: 1) profile run in the interpreter (loaded program files + load addresses)
        2) per program file at its load address: 68k -> C (m68krecomp)
@@ -30,6 +30,7 @@ def _bin_dir():
     return os.path.normpath(os.path.join(ROOT, '..', '..', 'bin'))
 BIN = _bin_dir()
 LAUNCHER = os.path.join(BIN, 'neogeo-launcher' + EXE)
+WAIT_FLAGS = []                                  # -DNGL_WAIT_... of the set (main)
 RECOMP = os.path.join(BIN, 'm68krecomp' + EXE)
 # ccache: do not recompile unchanged generated C files (same object files, just faster); NGL_NO_CCACHE=1
 # disables it
@@ -108,8 +109,19 @@ def mem_jobs(srcs, jobs):
     """Limit parallel compilers so that they fit into free memory (OOM protection).
     NGL_MEM_GB overrides the available memory (e.g. with MemoryMax of a service)."""
     try:
-        avail = float(os.environ['NGL_MEM_GB']) * 1e9 if 'NGL_MEM_GB' in os.environ else \
-            next(int(l.split()[1]) * 1024 for l in open('/proc/meminfo') if l.startswith('MemAvailable:'))
+        if 'NGL_MEM_GB' in os.environ:
+            avail = float(os.environ['NGL_MEM_GB']) * 1e9
+        elif sys.platform == 'darwin':
+            # macOS: no /proc; free + inactive pages from vm_stat approximate MemAvailable
+            # (the page size is 16384 on Apple Silicon, 4096 on Intel - read it from the header)
+            out = subprocess.check_output(['vm_stat'], text=True)
+            m = re.search(r'page size of (\d+) bytes', out)
+            psize = int(m.group(1)) if m else 4096
+            kv = {l.split(':')[0].strip(): int(l.split(':')[1].strip().rstrip('.'))
+                  for l in out.splitlines() if ':' in l and l.split(':')[1].strip().rstrip('.').isdigit()}
+            avail = (kv.get('Pages free', 0) + kv.get('Pages inactive', 0)) * psize
+        else:
+            avail = next(int(l.split()[1]) * 1024 for l in open('/proc/meminfo') if l.startswith('MemAvailable:'))
         if WIN: return jobs        # TinyCC needs little memory
     except Exception:
         return jobs
@@ -146,10 +158,13 @@ def build(work, mods, jobs):
            '-I', os.path.join(ROOT, 'src')]
     hdr_time = max(os.path.getmtime(os.path.join(ROOT, h)) for h in
                    ('src/rt/neogeorecomp/bus.h', 'third_party/neogeorecomp/include/neogeorecomp/cpu.h', 'src/recomp_rt.h'))
+    wf = os.path.join(work, 'wait.txt')         # objects built with other wait states are rebuilt
+    if not os.path.exists(wf) or open(wf).read() != ' '.join(WAIT_FLAGS):
+        hdr_time = float('inf')
     def cc(src):
         obj = src[:-2] + '.o'
         if os.path.exists(obj) and os.path.getmtime(obj) > max(os.path.getmtime(src), hdr_time): return obj
-        flags = ['-w', '-DNGL_HOST_TABLE'] if WIN else ['-O1', '-pipe', '-fPIC', '-w']
+        flags = (['-w', '-DNGL_HOST_TABLE'] if WIN else ['-O1', '-pipe', '-fPIC', '-w']) + WAIT_FLAGS
         for attempt in range(3):
             if attempt == 2: serial.acquire()   # last try: one retrying compiler at a time
             try:
@@ -167,6 +182,7 @@ def build(work, mods, jobs):
     import threading
     serial = threading.Semaphore(1)
     with cf.ThreadPoolExecutor(jobs) as ex: objs = list(ex.map(cc, srcs))
+    with open(wf, 'w') as f: f.write(' '.join(WAIT_FLAGS))
     lib = os.path.join(work, 'game.so')
     tmp = lib + '.new'               # replace atomically: a running launcher has game.so mapped
     if WIN:
@@ -179,7 +195,10 @@ def build(work, mods, jobs):
         if r.returncode:
             raise SystemExit('linker error: ' + ((r.stderr or r.stdout).strip().splitlines() or ['?'])[-1][:300])
     else:
-        subprocess.run(['cc', '-shared', '-o', tmp] + objs, check=True)
+        # macOS: ld requires every symbol at link time; a plugin resolved from the dlopen()ing host
+        # (the launcher exports the runtime symbols) needs -undefined dynamic_lookup
+        darwin = ['-undefined', 'dynamic_lookup'] if sys.platform == 'darwin' else []
+        subprocess.run(['cc', '-shared', '-o', tmp] + darwin + objs, check=True)
     os.replace(tmp, lib)
     try: os.remove(lib + '.load_error')   # the game's note that an earlier library could not be loaded
     except OSError: pass
@@ -263,6 +282,10 @@ def main():
                     help='seed of the random training (deliberately not 1-4 = coverage test)')
     a = ap.parse_args()
     did = subprocess.run([LAUNCHER, a.disc, '--print-id'], capture_output=True, text=True).stdout.strip()
+    global WAIT_FLAGS                            # bus wait states of the set (compiled into the library, bus.h)
+    w = subprocess.run([LAUNCHER, a.disc, '--print-wait'], capture_output=True, text=True).stdout.split()
+    if len(w) == 3:
+        WAIT_FLAGS = [f'-DNGL_WAIT_ROM={int(w[0])}', f'-DNGL_WAIT_PORT={int(w[1])}', f'-DNGL_WAIT_CARD={int(w[2])}']
     cache = os.environ.get('XDG_CACHE_HOME') or os.path.join(os.path.expanduser('~'), '.cache')
     work = a.work or os.path.join(cache, 'neogeo-launcher', 'recomp', did)
     prg = os.path.join(work, 'prg'); os.makedirs(prg, exist_ok=True)

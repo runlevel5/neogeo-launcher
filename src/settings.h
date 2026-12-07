@@ -55,8 +55,14 @@ struct GameSettings {
     std::string shader;
     ShaderParams shader_params;
     bool favourite = false;
+    int cpu_speed = 100;          /* 68000 clock in percent (overclock), 100 = original */
     GameSettings() { for (int &d : dip) d = -1; count[0] = count[1] = -1; }
 };
+
+/* choices of the per game CPU SPEED setting */
+const std::vector<int> &cpu_speed_values();
+std::vector<std::string> cpu_speed_names();
+int cpu_speed_index(int percent);
 
 Settings load_settings();
 void save_settings(const Settings &s);

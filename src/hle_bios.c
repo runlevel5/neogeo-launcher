@@ -1318,7 +1318,7 @@ static bool eye_start(void)
 }
 
 /* the cartridge BIOS for the eye-catcher and the data tables: from the game's ZIP (FBNeo sets carry the
-   BIOS files), else neogeo.zip or aes.zip next to it. Only versions whose eye-catcher data sits at
+   BIOS files), else neogeo.zip or aes.zip next to it, else a loose file (loose_find). Only versions whose eye-catcher data sits at
    $C1F000-$C1F6FF as in sp-s2 (checked: sp-s2, sp-s, sp-e, the AES neo-epo). */
 static bool zip_find(const char *zip, uint32_t crc, uint8_t *out, size_t n)
 {
@@ -1333,6 +1333,35 @@ static bool zip_find(const char *zip, uint32_t crc, uint8_t *out, size_t n)
     }
     mz_zip_reader_end(&z);
     return ok;
+}
+
+/* a loose BIOS file (.neo collections keep them in the ROM folder, the games in sub folders): dir and up to two
+   folders above it, any of the given names, checked by size and CRC32 */
+static bool loose_find(const char *dir, const char *const *names, uint32_t crc, uint8_t *out, size_t n)
+{
+    char d[1024];
+    snprintf(d, sizeof d, "%s", dir);
+    for (int up = 0; up < 3; up++) {
+        for (int i = 0; names[i]; i++) {
+            char p[1200];
+            snprintf(p, sizeof p, "%s%s", d, names[i]);
+            FILE *f = plat_fopen(p, "rb");
+            if (!f) continue;
+            bool ok = fread(out, 1, n, f) == n && fgetc(f) == EOF && (uint32_t)mz_crc32(MZ_CRC32_INIT, out, n) == crc;
+            fclose(f);
+            if (ok) { port_log("BIOS: loose file %s\n", p); return true; }
+        }
+        size_t l = strlen(d);                       /* one folder up: cut "name/" */
+        if (l < 2) break;
+        d[l - 1] = 0;
+        char *sl = strrchr(d, '/');
+#ifdef _WIN32
+        char *bs = strrchr(d, '\\'); if (bs && (!sl || bs > sl)) sl = bs;
+#endif
+        if (!sl) break;
+        sl[1] = 0;
+    }
+    return false;
 }
 
 void hle_load_cart_bios(const char *game_zip)
@@ -1352,8 +1381,9 @@ void hle_load_cart_bios(const char *game_zip)
     static uint8_t rom[0x20000];
     eye_bios_ok = false;
     for (unsigned k = 0; k < sizeof known / sizeof *known && !eye_bios_ok; k++)
-        for (int c = 0; c < 3 && !eye_bios_ok; c++) {
-            if (!zip_find(cand[c], known[k].crc, rom, sizeof rom)) continue;
+        for (int c = 0; c < 4 && !eye_bios_ok; c++) {
+            static const char *const loose[] = { "sp-s2.sp1", "sp-s.sp1", "sp-e.sp1", "neo-epo.sp1", "neo-epo.bin", NULL };
+            if (c < 3 ? !zip_find(cand[c], known[k].crc, rom, sizeof rom) : !loose_find(dir, loose, known[k].crc, rom, sizeof rom)) continue;
             for (size_t i = 0; i < sizeof rom; i += 2) for (int m = 0; m < 4; m++) {   /* words are stored LE */
                 ng->bios[m * 0x20000 + i] = rom[i + 1];
                 ng->bios[m * 0x20000 + i + 1] = rom[i];
@@ -1361,10 +1391,21 @@ void hle_load_cart_bios(const char *game_zip)
             wr16(&ng->bios[EYE_PARK & 0x7FFFF], 0x4E72); wr16(&ng->bios[(EYE_PARK & 0x7FFFF) + 2], 0x2700);
             ng->have_bios = true;
             eye_bios_ok = true;
-            port_log("BIOS: %s from %s (eye-catcher, data tables)\n", known[k].name, cand[c]);
+            port_log("BIOS: %s from %s (eye-catcher, data tables)\n", known[k].name, c < 3 ? cand[c] : "the ROM folder");
         }
     eye_have_sfix = false;
     for (int c = 0; c < 3 && !eye_have_sfix; c++) eye_have_sfix = zip_find(cand[c], 0xC2EA0CFD, eye_sfix, sizeof eye_sfix);
+    static const char *const sfix_names[] = { "sfix.sfix", "sfix.sfx", NULL };
+    if (!eye_have_sfix) eye_have_sfix = loose_find(dir, sfix_names, 0xC2EA0CFD, eye_sfix, sizeof eye_sfix);
+    /* the zoom table ROM 000-lo.lo (128 KiB, the first 64 KiB are used) when the set has none: same places */
+    extern bool cart_have_lo;
+    if (!cart_have_lo) {
+        static uint8_t lo[0x20000];
+        static const char *const lo_names[] = { "000-lo.lo", NULL };
+        for (int c = 1; c < 3 && !cart_have_lo; c++) cart_have_lo = zip_find(cand[c], 0x5A86CFF2, lo, sizeof lo);
+        if (!cart_have_lo) cart_have_lo = loose_find(dir, lo_names, 0x5A86CFF2, lo, sizeof lo);
+        if (cart_have_lo) memcpy(ng->zoomy, lo, sizeof ng->zoomy);
+    }
     if (!eye_bios_ok) port_log("BIOS: no cartridge BIOS found (sp-s2/sp-s/sp-e/neo-epo) - no BIOS eye-catcher\n");
 }
 

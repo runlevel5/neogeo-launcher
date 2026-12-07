@@ -346,7 +346,9 @@ typedef struct { const char *set; int cmc50, key, fixbank, sma, k2, pcm2dec, pcm
    fixbank: FIX bank switching, 1 = per line (MAME), 2 = per tile (MAME), 3 = none, always the default bank 3:
    Metal Slug 5 (NEO-PVC board) writes the line-bank pattern for bank 2 at row 0 like Metal Slug 3 and 4, but its
    attract text and logo are in bank 3 (Geolith does not bank it either; with line banking its arcade-mode
-   "METAL SLUG 5 / INSERT COIN / CREDIT" overlay was blank). */
+   "METAL SLUG 5 / INSERT COIN / CREDIT" overlay was blank). KOF 2002 has no FIX banking either: its characters
+   are in bank 3, the last 128 KiB (MAME's 128 KiB "fixed" region is cut from the C-ROM end; with bank 0 the FIX
+   layer showed garbage). */
 static const ProtGame games[] = {
     /* set         CMC50 key    FIX SMA          kof2k2       PCM2 addresses / swap, PVC, bigfix */
     { "kof99",      0, 0x00, 1, SMA_KOF99,   K2_NONE,     0, -1 },
@@ -376,7 +378,7 @@ static const ProtGame games[] = {
     { "rotdh",      1, 0x3f, 1, SMA_NONE,    K2_NONE,    16, -1 },
     { "pnyaa",      1, 0x2e, 1, SMA_NONE,    K2_NONE,     4, -1 },
     { "pnyaaa",     1, 0x2e, 1, SMA_NONE,    K2_NONE,     4, -1 },
-    { "kof2002",    1, 0xec, 0, SMA_NONE,    K2_KOF2002,  0,  0 },
+    { "kof2002",    1, 0xec, 3, SMA_NONE,    K2_KOF2002,  0,  0 },
     { "matrim",     1, 0x6a, 2, SMA_NONE,    K2_KOF2002,  0,  1 },
     { "samsho5",    1, 0x0f, 1, SMA_NONE,    K2_SAMSHO5,  0,  4 },
     { "samsho5a",   1, 0x0f, 1, SMA_NONE,    K2_SAMSHO5,  0,  4 },
@@ -443,15 +445,29 @@ bool cart_prot_known(const char *set)
     return false;
 }
 
-void cart_prot_load(const char *set)
+/* decrypted: the data is already decrypted (.neo file): only the run-time parts (SMA and PVC banking, FIX bank
+   type, kof98 overlay) are set up, and the sizes are made the same as after decrypting a MAME set */
+void cart_prot_load(const char *set, bool decrypted)
 {
     prot = P_NONE; pg = NULL; sma = SMA_NONE; pvc = PVC_NONE; cart_fix_banktype = 0;
     for (size_t i = 0; i < sizeof games / sizeof *games; i++) if (!strcasecmp(games[i].set, set)) pg = &games[i];
     if (pg) {
         prot = P_TABLE; sma = pg->sma; cart_fix_banktype = pg->fixbank;
+        pvc = pg->pvc;
+        if (decrypted) {
+            /* the decrypted M1 of a CMC50 set is 512 KiB (MAME "audiocrypt"), zero after the program; .neo files
+               keep only the used part */
+            if (pg->cmc50 && ng->m1_size < 0x80000) {
+                uint8_t *m = calloc(1, 0x80000);
+                memcpy(m, ng->m1, ng->m1_size);
+                free(ng->m1); ng->m1 = m; ng->m1_size = 0x80000;
+            }
+            if (sma) ng->prom_size = 0x900000;
+            port_log("cart: %s (decrypted data%s%s)\n", set, sma ? ", SMA" : "", pvc ? ", PVC" : "");
+            return;
+        }
         if (sma) sma_decrypt_68k();
         if (pg->k2) kof2k2_decrypt_68k(pg->k2);
-        pvc = pg->pvc;
         if (pvc) pvc_decrypt_68k(pvc);
         if (pg->pcm2swap >= 0) pcm2_swap(ng->vroma, ng->vroma_size, pg->pcm2swap);
         if (pg->pcm2dec) pcm2_decrypt(ng->vroma, ng->vroma_size, pg->pcm2dec);
@@ -471,7 +487,7 @@ void cart_prot_load(const char *set)
     if (!strncasecmp(set, "kof98", 5) && strcasecmp(set, "kof98h")) {   /* kof98h (AES) is not encrypted */
         prot = P_KOF98;
         if (ng->prom_size >= 0x600000) {
-            kof98_decrypt_68k(ng->prom);
+            if (!decrypted) kof98_decrypt_68k(ng->prom);   /* .neo: decrypted, with the unused last MiB */
             ng->prom_size = 0x500000;
         }
         kof98_default[0] = rd16(ng->prom + 0x100);

@@ -71,7 +71,7 @@ Favourites are marked with `*`.
 | Section / entry | Values | Notes |
 |---|---|---|
 | **ROM folders** | one row per folder | select a folder to remove it |
-| Add folder | folder browser | folders with CD images (`.chd`, `.cue`) and cartridge sets (`.zip`, MAME/FBNeo names) |
+| Add folder | folder browser | folders with CD images (`.chd`, `.cue`), cartridge sets (`.zip`, MAME/FBNeo names) and `.neo` files |
 | **Games** | | |
 | Default region | Japan, USA, Europe | language, texts and censorship; can be changed per game |
 | Cartridge system | Home (AES), Arcade (MVS) | see [Home and arcade mode](#home-mode-aes-and-arcade-mode-mvs); per game in the game settings |
@@ -91,7 +91,7 @@ All settings are saved immediately.
 | Entry | What it does |
 |---|---|
 | Play | starts the game |
-| Game settings | region, system and the game's soft DIP switches (below) |
+| Game settings | region, system, CPU speed and the game's soft DIP switches (below) |
 | Favourite | No, Yes |
 | Translate now / Translate again | builds the native library in the background (shown when the game is not native) |
 | Retranslate | rebuilds the native library (shown when the game is native) |
@@ -104,12 +104,13 @@ All settings are saved immediately.
 | Entry | Values | Notes |
 |---|---|---|
 | Region | Default, Japan, USA, Europe | *Default* follows *Settings → Default region* |
-| System | Default, Home (AES), Arcade (MVS) | cartridges only; *Default* follows *Settings → Cartridge system* |
+| System | Home (AES), Arcade (MVS) | cartridges only; preset from *Settings → Cartridge system* until changed here |
+| CPU speed | Original, 125 %, 150 %, 200 %, 300 % | overclocks the main CPU against slowdown (e.g. Metal Slug 2); not as on the hardware, some games may behave differently |
 | *the game's soft DIPs* | as the game defines them | e.g. difficulty, lives, play time, blood, continue; read from the game itself, so they differ per game |
 | Reset to defaults | | back to the game's own defaults |
 
-The same region and soft DIP settings are also in the in-game menu (*Game settings*), where *Apply and restart*
-restarts the game with them.
+The same region, CPU speed and soft DIP settings are also in the in-game menu (*Game settings*). CPU speed
+takes effect at once; for the others *Apply and restart* restarts the game with them.
 
 ## Playing
 
@@ -153,7 +154,7 @@ put on a single key or button.
 | Display | shader, picture and frame rate (below) |
 | Volume | 0–100 % |
 | Controls | the same pages as in the library settings |
-| Game settings | region and soft DIPs; *Apply and restart* |
+| Game settings | region, CPU speed and soft DIPs; *Apply and restart* |
 | Restart game | starts the game from the beginning |
 | Quit to library | ends the game (when started from the command line or Steam: closes it) |
 | Quit launcher | closes the game and the library |
@@ -214,15 +215,17 @@ things, and nothing else changes with or without it:
 Only this picture and table data is read; no BIOS code runs.
 
 Where the launcher looks, in this order: the game's own ZIP (FBNeo sets include the BIOS files), then
-`neogeo.zip`, then `aes.zip` in the same folder as the game. Accepted files (checked by checksum):
+`neogeo.zip`, then `aes.zip` in the same folder as the game, then loose files in the game's folder or up to two
+folders above it (as in `.neo` collections). Accepted files (checked by checksum):
 
 | file | BIOS |
 |---|---|
 | `sp-s2.sp1` | MVS arcade board, version 2 |
 | `sp-s.sp1` | MVS arcade board, version 1 |
 | `sp-e.sp1` | MVS arcade board (1-slot) |
-| `neo-epo.bin` | AES home console (export) |
+| `neo-epo.bin` (loose also `neo-epo.sp1`) | AES home console (export) |
 | `sfix.sfix` | the BIOS's character set (for the "Winners don't use drugs" screen) |
+| `000-lo.lo` | the zoom table ROM of the console (without it shrunk sprites use an approximation) |
 
 All four BIOS versions contain the same logo; it does not matter which one is found, and the region still
 comes from the launcher's *Region* setting. Other BIOS versions (US `sp-u2.sp1`, Japan, Asia `asia-s3.rom`,
@@ -252,7 +255,7 @@ neogeo-launcher <game> [options]         start one game directly
 neogeo-launcher --version                print the version
 ```
 
-`<game>` is a cartridge set (`mslug.zip`) or a disc image (`.chd` or `.cue`), with its full path. On Windows the
+`<game>` is a cartridge set (`mslug.zip`), a `.neo` file or a disc image (`.chd` or `.cue`), with its full path. On Windows the
 program is `neogeo-launcher.exe`, on Linux the AppImage (`./NeoGeoLauncher-<version>-x86_64.AppImage <game>`).
 
 A game started this way uses everything set in the library: region, system, soft DIPs, shader, controls,
@@ -267,6 +270,7 @@ saved settings for this start only:
 | `--region jp\|us\|eu` | region |
 | `--aes` / `--mvs` | home mode / arcade mode (cartridges) |
 | `--free-play 0\|1` | free play off / on (arcade mode) |
+| `--cpu-speed PERCENT` | main CPU overclock, 100 to 400 (100 = original) |
 | `--dip N=V` | soft DIP setting N to choice V, both counted from 0 (`OPT` lines of `--print-dips`) |
 | `--count N=V` | soft DIP number N (lives, play time …) to value V (`COUNT` lines of `--print-dips`) |
 | `--interpreter` | play without the translated code |
@@ -324,6 +328,12 @@ Tips:
 | Translated games, `launcher.log` | `~/.cache/neogeo-launcher` | `user\cache\neogeo-launcher` |
 
 Deleting the cache folder only removes translations (they are made again); settings and save states stay.
+
+**Portable AppImage:** create two folders next to the AppImage, named like the file plus `.home` and `.config`
+(for example `NeoGeoLauncher-0.16-x86_64.AppImage.home` and `….AppImage.config`), or start it once with
+`--appimage-portable-home` and `--appimage-portable-config`. Settings then go to the `.config` folder, save
+states, memory cards and translated games to the `.home` folder. This does not apply if your system sets
+`XDG_DATA_HOME` or `XDG_CACHE_HOME` itself.
 
 ## Where is …?
 
