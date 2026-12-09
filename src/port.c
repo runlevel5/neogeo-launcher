@@ -86,6 +86,11 @@ void port_tail(uint32_t addr)
     CPU.pc &= 0xFFFFFF;
 }
 
+void port_untested(const char *what)
+{
+    port_log("port: first use of a path no test run has covered: %s (frame %llu)\n", what, (unsigned long long)ng->frame);
+}
+
 #define WRAM 0x100000u
 #define WRAM_SIZE 0x10000u
 static uint8_t ram0[WRAM_SIZE], ramn[WRAM_SIZE];

@@ -235,6 +235,212 @@ static void move_clamp(void)
     }
 }
 
+/* ---------- one step over the ground ($13214 horizontal, $1351A vertical) ----------
+ * After a step the ground is probed again when the position has entered another 8 pixel cell; the class found
+ * goes to $4016(A5). Class $38 sets $4014(A5) = 1 and counts as no ground. Horizontally, the step after such a
+ * cell ($4014 = 1 -> 2) checks the class against the bit mask $4004(A5): a class in the mask counts as no
+ * ground and sets bit 5 of $4012(A5). D4 = -1 says that the ground was probed. */
+static void reprobe_h(uint32_t ret)
+{
+    SWAP(D[0]); SWAP(D[1]);
+    port_call(0x12938, ret);
+    if (W(D[7]) == 0x38) {
+        PORT_UNTESTED("mslugx reprobe_h: class $38");
+        SET8(0x4014, 1); SETW(D[7], 0);
+    } else if (V8(0x4014) == 1) {
+        PORT_UNTESTED("mslugx reprobe_h: step after class $38");
+        SET8(0x4014, 2);
+        D[4] = V32(0x4004);
+        if (D[4]) {
+            SETW(D[7], ng_lsr16(W(D[7]), 2));
+            if (D[4] >> (D[7] & 31) & 1) { SETW(D[7], 0); SET16(0x4012, V16(0x4012) | 0x20); }
+            SETW(D[7], ng_lsl16(W(D[7]), 2));
+        }
+    }
+    SET32(0x4016, D[7]);
+    SWAP(D[0]); SWAP(D[1]);
+    D[4] = 0xFFFFFFFF;
+}
+static void reprobe_v(uint32_t ret)
+{
+    SWAP(D[0]); SWAP(D[1]);
+    port_call(0x12938, ret);
+    if (W(D[7]) == 0x38) {
+        PORT_UNTESTED("mslugx reprobe_v: class $38");
+        SET8(0x4014, 1); SETW(D[7], 0);
+    } else
+        SET8(0x4014, 0);
+    SET32(0x4016, D[7]);
+    SWAP(D[0]); SWAP(D[1]);
+    D[4] = 0xFFFFFFFF;
+}
+/* move the position (D0 or D1) by amt; true when it entered another cell */
+static bool advance(uint32_t *pos, uint32_t amt)
+{
+    D[4] = *pos & 0x7FFFF;
+    *pos = ng_add32(amt, *pos);
+    D[4] = ng_add32(amt, D[4]);
+    SWAP(D[4]);
+    return W(D[4]) >= 8;
+}
+static void step_done(uint32_t d6) { D[6] = ng_logic32(d6); rts(); }
+static void clamp_step(uint32_t want)             /* D5 = want, at most 8 pixels either way */
+{
+    D[5] = want;
+    D[4] = 0x80000;
+    if (S32(D[5]) > S32(D[4])) D[5] = D[4];
+    else {
+        D[4] = ng_neg32(D[4]);
+        if (S32(D[5]) < S32(D[4])) D[5] = D[4];
+    }
+}
+
+/* $13214: one horizontal step of at most 8 pixels out of the movement D2 from D0/D1; D7.w = ground class under
+ * the object. On a slope ($12AD4 gives the distance to its end in D6, $80000000 for none) the step first goes to
+ * the end of the slope, where $12EE2 moves the object up or down; $129EC selects the class' routine.
+ *   out D2 = movement left, D6 = -1 if the object changed ground, D7 = class, $4016(A5) updated */
+static void ground_step_h(void)
+{
+    uint32_t d5;
+    if (!D[2]) { PORT_UNTESTED("mslugx ground_step_h: no movement"); step_done(0); return; }
+    if (W(D[7])) {
+        port_call(0x12AD4, 0x13228);
+        if (D[6] != 0x80000000u && S32(D[6] ^ D[2]) >= 0) {
+            D[5] = D[6] ^ D[2];
+            if (S32(D[6]) < 0) D[6] = ng_add32(1, D[6]);
+            if (!D[6]) {
+                port_call(0x129EC, 0x1324A);
+                if (W(D[7])) port_call(0x12EE2, 0x13254);
+                step_done(0xFFFFFFFF);
+                return;
+            }
+            D[5] = D[2];
+            D[2] = ng_sub32(D[6], D[2]);
+            D[5] ^= D[2];
+            if (S32(D[5]) >= 0) {
+                port_call(0x129EC, 0x13266);
+                if (W(D[7])) port_call(0x12EE2, 0x13270);
+                if (advance(&D[0], D[6])) { PORT_UNTESTED("mslugx ground_step_h: new cell at the end of a slope"); reprobe_h(0x1328E); }
+                step_done(0xFFFFFFFF);
+            } else {
+                D[2] = ng_add32(D[6], D[2]);
+                if (advance(&D[0], D[2])) { PORT_UNTESTED("mslugx ground_step_h: new cell on a slope"); reprobe_h(0x132FA); }
+                D[2] = 0;
+                step_done(0);
+            }
+            return;
+        }
+        if (D[6] != 0x80000000u) D[5] = D[6] ^ D[2];
+    }
+    clamp_step(D[2]);
+    SET16(0x401A, W(D[7]));
+    d5 = D[5];
+    if (V16(0x4018) == 0x3C) {
+        if (advance(&D[0], D[5])) reprobe_h(0x13394);
+        D[5] = d5;
+        if (W(D[7]) == 0x3C) { D[2] = ng_sub32(D[5], D[2]); step_done(0); return; }
+    } else {
+        if (advance(&D[0], D[5])) reprobe_h(0x13410);
+        D[5] = d5;
+    }
+    if (S16(W(D[4])) >= 0 || !W(D[7])) goto plain;
+    port_call(0x12AD4, 0x1346A);
+    if (D[6] == 0x80000000u) goto plain;
+    if (S32(D[6]) >= 0) D[6] = ng_add32(1, D[6]);
+    D[2] = ng_sub32(D[5], D[2]);
+    D[5] ^= D[6];
+    if (S32(D[5]) >= 0) { step_done(0); return; }
+    D[2] = ng_sub32(D[6], D[2]);
+    port_call(0x129EC, 0x1348A);
+    if (!W(D[7])) {
+        PORT_UNTESTED("mslugx ground_step_h: slope class without ground");
+        D[2] = ng_add32(D[6], D[2]);
+        SET16(0x4012, V16(0x4012) | 0x100);
+        step_done(0);
+        return;
+    }
+    port_call(0x12EE2, 0x13494);
+    if (advance(&D[0], D[6])) reprobe_h(0x134B2);
+    if (S16(W(D[4])) < 0) SETW(D[7], V16(0x401A));
+    step_done(0xFFFFFFFF);
+    return;
+plain:
+    D[2] = ng_sub32(D[5], D[2]);
+    step_done(0);
+}
+
+/* $1351A: the same for one vertical step out of D3 ($12CBA for the slope, $13204 at its end) */
+static void ground_step_v(void)
+{
+    uint32_t d5;
+    if (!D[3]) { PORT_UNTESTED("mslugx ground_step_v: no movement"); step_done(0); return; }
+    if (W(D[7])) {
+        port_call(0x12CBA, 0x1352E);
+        if (D[6] != 0x80000000u) {
+            D[5] = D[6] ^ D[3];
+            if (S32(D[5]) >= 0) {
+                if (S32(D[6]) < 0) D[6] = ng_add32(1, D[6]);
+                if (!D[6]) {
+                    port_call(0x129EC, 0x13550);
+                    if (W(D[7])) port_call(0x13204, 0x1355A);
+                    step_done(0xFFFFFFFF);
+                    return;
+                }
+                D[5] = D[3];
+                D[3] = ng_sub32(D[6], D[3]);
+                D[5] ^= D[3];
+                if (S32(D[5]) >= 0) {
+                    port_call(0x129EC, 0x1356C);
+                    if (W(D[7])) port_call(0x13204, 0x13576);
+                    if (advance(&D[1], D[6])) { PORT_UNTESTED("mslugx ground_step_v: new cell at the end of a slope"); reprobe_v(0x13594); }
+                    step_done(0xFFFFFFFF);
+                } else {
+                    D[3] = ng_add32(D[6], D[3]);
+                    if (advance(&D[1], D[3])) { PORT_UNTESTED("mslugx ground_step_v: new cell on a slope"); reprobe_v(0x135DE); }
+                    D[3] = 0;
+                    step_done(0);
+                }
+                return;
+            }
+        }
+    }
+    clamp_step(D[3]);
+    SET16(0x401A, W(D[7]));
+    d5 = D[5];
+    if (V16(0x4018) == 0x3C) {
+        if (advance(&D[1], D[5])) reprobe_v(0x13656);
+        D[5] = d5;
+        if (W(D[7]) == 0x3C) { D[3] = ng_sub32(D[5], D[3]); step_done(0); return; }
+    } else {
+        if (advance(&D[1], D[5])) reprobe_v(0x136B0);
+        D[5] = d5;
+    }
+    if (S16(W(D[4])) >= 0 || !W(D[7])) goto plain;
+    port_call(0x12CBA, 0x136E8);
+    if (D[6] == 0x80000000u) goto plain;
+    if (S32(D[6]) >= 0) D[6] = ng_add32(1, D[6]);
+    D[3] = ng_sub32(D[5], D[3]);
+    D[5] ^= D[6];
+    if (S32(D[5]) >= 0) { step_done(0); return; }
+    D[3] = ng_sub32(D[6], D[3]);
+    port_call(0x129EC, 0x13708);
+    if (!W(D[7])) {
+        PORT_UNTESTED("mslugx ground_step_v: slope class without ground");
+        D[3] = ng_add32(D[6], D[3]);
+        SET16(0x4012, V16(0x4012) | 0x100);
+        step_done(0);
+        return;
+    }
+    port_call(0x13204, 0x13712);
+    if (advance(&D[1], D[6])) reprobe_v(0x13730);
+    if (S16(W(D[4])) < 0) SETW(D[7], V16(0x401A));
+    step_done(0xFFFFFFFF);
+    return;
+plain:
+    D[3] = ng_sub32(D[5], D[3]);
+    step_done(0);
+}
+
 /* $13776: move by D2/D3 from D0/D1 over the ground, in steps: $1351A takes a vertical step, $13214 a
  * horizontal one, alternating by the remainder kept in $4028(A5) so that the path follows the straight line.
  * The ground class under the start goes to $4016(A5) ($4014 = 1 for class $38). */
@@ -387,6 +593,8 @@ static const PortRoutine routines[] = {
     { 0x012938, ground_probe,  "ground_probe",  0 },
     { 0x01382A, platform_next, "platform_next", 0 },
     { 0x013968, move_collide,  "move_collide",  PORT_IGN_STACK },
+    { 0x013214, ground_step_h, "ground_step_h", PORT_IGN_STACK },
+    { 0x01351A, ground_step_v, "ground_step_v", PORT_IGN_STACK },
 };
 
 const PortGame port_mslugx = {

@@ -95,13 +95,21 @@ added; each was checked directly before that.
 | `$01AC4C` | `obj_distance` | offset and extent between two objects |
 | `$01382A` | `platform_next` | next platform object in vertical reach (list at `$406A(A5)`, then `$1424C`) |
 | `$013968` | `move_collide` | moves an object by D2/D3 and collides with limits, ground and platforms; 44,552 calls checked |
+| `$013214` | `ground_step_h` | one horizontal step of at most 8 pixels over the ground, slopes included |
+| `$01351A` | `ground_step_v` | the same vertically |
 
 Inside `move_collide`, as plain C functions: `move_clamp` (`$0138A0`) and `move_over_ground` (`$013776`). Still
-original code, called from it: `$01381C`/`$014160` (start of the platform list), `$01424C` (rest of the platform
-search), `$01351A` and `$013214` (one vertical / horizontal step over the ground), `$0129EC` and `$012CBA` (height
-on a slope), and the end of the routine from `$013B92`.
+original code, called from these routines: `$01381C`/`$014160` (start of the platform list), `$01424C` (rest of
+the platform search), `$012AD4` and `$012CBA` (distance to the end of a slope), `$0129EC` (selects the routine of
+a ground class), `$012EE2` and `$013204` (move the object at the end of a slope), `$01431A` (ground probe for
+other objects), and the end of `move_collide` from `$013B92`.
 
-By the profile these are about 16 % of the work in the whole run and 24 % in the heaviest stretch.
+The ground steps are checked through `move_collide` (44,552 calls). Paths in them that the test run never
+reached are marked with `PORT_UNTESTED` in the source and report their first use: ground class `$38` and the
+step after it, a new cell while on a slope, a slope class without ground, a step without movement.
+
+By the profile the native routines are about 18 % of the work in the whole run and 28 % in the heaviest
+stretch.
 
 Object layout seen so far (16.16 fixed point): `$00/$04` own position, `$10` parent object, `$14/$18` world
 position, `$1C/$20` world position of the previous frame, `$24` frame stamp, `$25` carry flags, `$2E` shape
@@ -117,7 +125,6 @@ ground class), `$401C`-`$4022` limits, `$69CC` vertical offset.
 
 ## Open points
 
-- Next candidates by work: `$013214` and `$01351A` (the ground steps `move_collide` calls), `$004364`, `$00427E`,
-  `$00A03E`, then splitting `$00A086`.
+- Next candidates by work: `$004364`, `$00427E`, `$00A03E`, `$0140C4`, then splitting `$00A086`.
 - The main wait loop stirs the random number, so untimed mode draws other random numbers than the hardware.
 - The test run only covers the start of mission 1 and the attract demos.

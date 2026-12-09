@@ -39,6 +39,10 @@ bool port_dispatch(uint32_t pc);              /* dispatcher: true if a native ro
 void port_call(uint32_t addr, uint32_t ret);  /* native code: jsr addr (ret = the original return address) */
 void port_tail(uint32_t addr);                /* native code: finish the routine in the original code from addr */
 void port_stats(void);
+/* marks a path of a native routine that no test run has reached, so no call has been checked there: says so
+   once when it is reached (a --port-check run then checks it like any other call) */
+#define PORT_UNTESTED(what) do { static bool seen_; if (!seen_) { seen_ = true; port_untested(what); } } while (0)
+void port_untested(const char *what);
 int  port_tick_vblanks(int *normal);         /* vblanks the last logic tick took; 0 = not known for this game */
 
 /* recomp_rt.c */
