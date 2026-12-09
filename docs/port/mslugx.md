@@ -83,24 +83,41 @@ These 30 routines: 78.3 % of the work in whole-run.
 
 ## Native routines so far
 
-All four matched the original on every call of the test run (`--port-check`). `terrain_cell` is only called
-from `ground_probe` there, so it is checked through it.
+Every call of every native routine matched the original in the test run (`--port-check`). A routine called from
+inside another native routine is checked through that one, so the direct counts fell when `move_collide` was
+added; each was checked directly before that.
 
-| Address | Name | Calls checked | What it does |
-|---|---|---|---|
-| `$0C79FE` | `terrain_cell` | 186,898 (through `ground_probe`) | byte of the terrain map for a pixel position |
-| `$012938` | `ground_probe` | 194,437 | slope class of the ground under an object |
-| `$01ABCC` | `obj_world_pos` | 176,750 | object position plus the position of the object it is attached to |
-| `$01AC4C` | `obj_distance` | 99,073 | offset and extent between two objects |
+| Address | Name | What it does |
+|---|---|---|
+| `$0C79FE` | `terrain_cell` | byte of the terrain map for a pixel position |
+| `$012938` | `ground_probe` | slope class of the ground under an object |
+| `$01ABCC` | `obj_world_pos` | object position plus the position of the object it is attached to |
+| `$01AC4C` | `obj_distance` | offset and extent between two objects |
+| `$01382A` | `platform_next` | next platform object in vertical reach (list at `$406A(A5)`, then `$1424C`) |
+| `$013968` | `move_collide` | moves an object by D2/D3 and collides with limits, ground and platforms; 44,552 calls checked |
 
-Together about 9 % of the work in the whole run and 13 % in the heaviest stretch.
+Inside `move_collide`, as plain C functions: `move_clamp` (`$0138A0`) and `move_over_ground` (`$013776`). Still
+original code, called from it: `$01381C`/`$014160` (start of the platform list), `$01424C` (rest of the platform
+search), `$01351A` and `$013214` (one vertical / horizontal step over the ground), `$0129EC` and `$012CBA` (height
+on a slope), and the end of the routine from `$013B92`.
+
+By the profile these are about 16 % of the work in the whole run and 24 % in the heaviest stretch.
 
 Object layout seen so far (16.16 fixed point): `$00/$04` own position, `$10` parent object, `$14/$18` world
-position, `$1C/$20` world position of the previous frame, `$24` frame stamp, `$25` carry flags. The two objects
-at `$10C72E` and `$10D7B6` use the terrain map (*guess*: players 1 and 2).
+position, `$1C/$20` world position of the previous frame, `$24` frame stamp, `$25` carry flags, `$2E` shape
+(`$04` data, `$0C` rows, `$10`, `$14` row range), `$34` and `$18` vertical placement of the shape. The two objects
+at `$10C72E` and `$10D7B6` use the terrain map and head the platform list (*guess*: players 1 and 2, or their
+vehicles).
+
+Movement variables (offsets from A5): `$4012` result flags (bit 7 blocked, bit 9, bit 3), `$4016` ground class
+under the start, `$4024`-`$4027` cut at the right/left/lower/upper limit, `$4028` step remainder, `$402C`
+start position, `$4034`-`$4040` position and movement before a platform, `$4044`-`$404C` first platform that
+changed the movement, `$4050` platform just handled, `$405C`/`$4060`/`$4064` best support (height, object,
+ground class), `$401C`-`$4022` limits, `$69CC` vertical offset.
 
 ## Open points
 
-- Next candidates by work: `$004364`, `$00427E`, `$01382A`, `$00A03E`, `$013968`, then splitting `$00A086`.
+- Next candidates by work: `$013214` and `$01351A` (the ground steps `move_collide` calls), `$004364`, `$00427E`,
+  `$00A03E`, then splitting `$00A086`.
 - The main wait loop stirs the random number, so untimed mode draws other random numbers than the hardware.
 - The test run only covers the start of mission 1 and the attract demos.

@@ -144,11 +144,249 @@ static void ground_probe(void)
     rts();
 }
 
+/* ---------- object movement against the ground and against platform objects ($13776-$13B90) ----------
+ * Variables of this block, offsets from A5: */
+#define V8(off)        ng_r8(A[5] + (off))
+#define V16(off)       ng_r16(A[5] + (off))
+#define V32(off)       ng_r32(A[5] + (off))
+#define SET8(off, v)   ng_w8(A[5] + (off), (uint8_t)(v))
+#define SET16(off, v)  ng_w16(A[5] + (off), (uint16_t)(v))
+#define SET32(off, v)  ng_w32(A[5] + (off), (uint32_t)(v))
+#define S32(v)         ((int32_t)(v))
+#define S16(v)         ((int16_t)(v))
+
+/* $1382A: next platform object. $406A(A5) walks a list of object pointers ending in 0 (set up by $1381C: the
+ * two objects at $10C72E and $10D7B6); after the list the search goes on in the original code at $1424C. An
+ * object counts if it has a shape at $2E with data ($4), and, when the shape has rows ($C), if the rows between
+ * its top and bottom edge overlap the vertical range D1..D1+D3 (plus the offsets of the object in A0).
+ *   out A1 = the object, or what $1424C finds. true: found here, false: the list has ended. */
+static bool platform_next_body(void)
+{
+    A[3] = V32(0x406A);
+    for (;;) {
+        A[1] = ng_r32(A[3]);
+        ng_cmp32(0, A[1]);
+        if (!A[1]) return false;
+        A[3] += 4;
+        SET32(0x406A, A[3]);
+        A[2] = ng_r32(A[1] + 0x2E);
+        ng_cmp32(0, A[2]);
+        if (!A[2]) continue;
+        if (!ng_logic32(ng_r32(A[2] + 4))) continue;
+        if (!ng_logic16(ng_r16(A[2] + 0xC))) return true;
+        D[4] = D[1];
+        D[5] = ng_add32(D[3], D[1]);
+        if (A[0]) {
+            D[4] = ng_add32(ng_r32(A[0] + 0x20), D[4]);
+            D[5] = ng_add32(ng_r32(A[0] + 0x18), D[5]);
+        }
+        SWAP(D[4]); SWAP(D[5]);
+        if (S16(W(D[4])) > S16(W(D[5]))) { uint32_t t = D[4]; D[4] = D[5]; D[5] = t; }
+        SETW(D[6], ng_r16(A[1] + 0x34));
+        SETW(D[6], ng_sub16(ng_r16(A[2] + 0x10), W(D[6])));
+        SETW(D[6], ng_add16(1, W(D[6])));
+        SETW(D[6], ng_lsl16(W(D[6]), 4));
+        SETW(D[6], ng_add16(ng_r16(A[1] + 0x18), W(D[6])));
+        ng_cmp16(W(D[4]), W(D[6]));
+        if (S16(W(D[6])) < S16(W(D[4]))) continue;
+        SETW(D[7], ng_r16(A[2] + 0x14));
+        SETW(D[7], ng_lsl16(W(D[7]), 4));
+        SETW(D[6], ng_sub16(W(D[7]), W(D[6])));
+        ng_cmp16(W(D[5]), W(D[6]));
+        if (S16(W(D[6])) > S16(W(D[5]))) continue;
+        return true;
+    }
+}
+static void platform_next(void) { if (platform_next_body()) rts(); else port_tail(0x1424C); }
+static void platform_next_from(uint32_t ret) { if (!platform_next_body()) port_call(0x1424C, ret); }
+
+/* $138A0: keep a movement D2/D3 from position D0/D1 inside the limits. Only with $400D(A5) set and $400B(A5)
+ * clear; horizontally between $401C and $401C+$4020, vertically (unless $400C is set) between $401E and
+ * $401E+$4022 below the offset $69CC(A5). D6 = -1 and one of the flags $4024-$4027 when a movement was cut.
+ * The last case (upwards) only cuts when the comparison overflows: kept as in the original. */
+static void move_clamp(void)
+{
+    D[6] = 0;
+    if (!V8(0x400D) || V8(0x400B)) return;
+    if (D[2]) {
+        if (S32(D[2]) >= 0) {
+            D[7] = (uint32_t)(uint16_t)(V16(0x401C) + V16(0x4020)) << 16;
+            D[7] = D[7] - 1 - D[0];
+            if (S32(D[7]) < 0) D[7] = 0;
+            if (S32(D[2]) > S32(D[7])) { D[2] = D[7]; D[6] = 0xFFFFFFFF; SET8(0x4024, 0xFF); }
+        } else {
+            D[7] = ((uint32_t)V16(0x401C) << 16) - D[0];
+            if (S32(D[7]) >= 0) D[7] = 0;
+            if (S32(D[2]) < S32(D[7])) { D[2] = D[7]; D[6] = 0xFFFFFFFF; SET8(0x4025, 0xFF); }
+        }
+    }
+    if (V8(0x400C) || !D[3]) return;
+    if (S32(D[3]) >= 0) {
+        D[7] = (uint32_t)(uint16_t)(V16(0x401E) + V16(0x4022)) << 16;
+        D[7] = D[7] - V32(0x69CC) - 1 - D[1];
+        if (S32(D[7]) < 0) D[7] = 0;
+        if (S32(D[3]) > S32(D[7])) { D[3] = D[7]; D[6] = 0xFFFFFFFF; SET8(0x4026, 0xFF); }
+    } else {
+        D[7] = ((uint32_t)V16(0x401E) << 16) - V32(0x69CC) - D[1];
+        ng_cmp32(D[7], D[3]);
+        if (!CPU.n) { D[7] = 0; return; }
+        if (CPU.v) return;
+        D[3] = D[7]; D[6] = 0xFFFFFFFF; SET8(0x4027, 0xFF);
+    }
+}
+
+/* $13776: move by D2/D3 from D0/D1 over the ground, in steps: $1351A takes a vertical step, $13214 a
+ * horizontal one, alternating by the remainder kept in $4028(A5) so that the path follows the straight line.
+ * The ground class under the start goes to $4016(A5) ($4014 = 1 for class $38). */
+static void move_over_ground(void)
+{
+    A[5] = 0x108000;
+    SWAP(D[0]); SWAP(D[1]);
+    SET8(0x4014, 0);
+    port_call(0x12938, 0x1378A);
+    SET32(0x4016, D[7]);
+    if (W(D[7]) == 0x38) SET8(0x4014, 1);
+    SWAP(D[0]); SWAP(D[1]);
+    SET32(0x4028, 0);
+    if (D[2]) goto horizontal;
+    if (!D[3]) goto done;
+vertical:
+    port_call(0x1351A, 0x137B4);
+    if (D[3]) {
+        D[5] = D[2];
+        if (!D[5]) goto vertical;
+        if (S32(D[5]) < 0) D[5] = 0u - D[5];
+        uint32_t r = V32(0x4028) + D[5];
+        SET32(0x4028, r);
+        if (S32(r) >= 0) goto horizontal;
+        if (B(D[6])) goto horizontal;
+        goto vertical;
+    }
+    if (!D[2]) goto done;
+horizontal:
+    port_call(0x13214, 0x137DE);
+    if (D[2]) {
+        D[5] = D[3];
+        if (!D[5]) goto horizontal;
+        if (S32(D[5]) < 0) D[5] = 0u - D[5];
+        uint32_t r = V32(0x4028) - D[5];
+        SET32(0x4028, r);
+        if (S32(r) < 0) goto vertical;
+        if (B(D[6])) goto vertical;
+        goto horizontal;
+    }
+    if (D[3]) goto vertical;
+done:
+    if (V16(0x4018) == 0x3C) SET16(0x4012, V16(0x4012) | 0x200);
+}
+
+/* $13968: move the object in A0 by D2/D3 (16.16, at most 255 pixels each way) and collide: limits
+ * (move_clamp), the ground (move_over_ground), and every platform object in reach (platform_next), on which the
+ * object may come to stand - the highest support found is kept in $405C (height), $4060 (object) and $4064
+ * (ground class). When a platform changes the possible movement the search starts over with it; the same
+ * platform twice with the same movement, or a cut at the limits, ends it with bit 7 of $4012(A5). The end of the
+ * routine (from $13B92) is still the original code. */
+static void move_collide(void)
+{
+    A[5] = 0x108000;
+    if (S32(D[2]) > 0x00FFFFFF) D[2] = 0x00FFFFFF;
+    if (S32(D[3]) > 0x00FFFFFF) D[3] = 0x00FFFFFF;
+    if (S32(D[2]) < S32(0xFF000000u)) D[2] = 0xFF000000u;
+    if (S32(D[3]) < S32(0xFF000000u)) D[3] = 0xFF000000u;
+    SET32(0x4024, 0); SET16(0x4012, 0);
+    SET16(0x4044, 0xFFFF); SET16(0x4050, 0xFFFF);
+    SET32(0x4060, 0); SET32(0x405C, 0x80000000u); SET32(0x4064, 0x4000);
+again:
+    D[7] = 0;
+    A[1] = 0;
+    port_call(0x1AC4C, 0x139CA);
+    A[0] = A[1];
+    SET32(0x402C, D[0]); SET32(0x4030, D[1]);
+    move_clamp();
+    if (B(D[6])) {
+        if (V16(0x4024) == 0xFFFF || V16(0x4026) == 0xFFFF) goto blocked;
+        if (A[0] == V32(0x4044)) {
+            if (D[2] == V32(0x4048) && D[3] == V32(0x404C)) goto blocked;
+            SET32(0x4048, D[2]); SET32(0x404C, D[3]);
+        } else if (S16(V16(0x4044)) < 0) {
+            SET32(0x4044, A[0]); SET32(0x4048, D[2]); SET32(0x404C, D[3]);
+        }
+        SET16(0x4050, 0xFFFF);
+    }
+    port_call(0x1381C, 0x13A3C);
+    platform_next_from(0x13A40);
+    while (A[1]) {
+        port_call(0x1AC4C, 0x13A4E);
+        A[0] = A[1];
+        if (A[0] != V32(0x4050)) {
+            SET32(0x4034, D[0]); SET32(0x4038, D[1]); SET32(0x403C, D[2]); SET32(0x4040, D[3]);
+            move_over_ground();
+            bool below = true;                        /* probe the ground 8 pixels further down */
+            if (V8(0x4009)) {
+                D[2] = 0; D[3] = 0xFFFFFFFF;
+                if (V8(0x4013) & 0x20) goto probe;
+            } else {
+                D[2] = V32(0x403C); D[3] = V32(0x4040) - 1;
+            }
+            D[7] = V32(0x4016);
+            if (W(D[7])) {
+                port_call(0x129EC, 0x13A94);
+                port_call(0x12CBA, 0x13A98);
+                if (D[6] > 0x80000000u) below = false;
+            }
+            if (below) {
+probe:
+                SWAP(D[0]); SWAP(D[1]);
+                SETW(D[1], W(D[1]) - 8);
+                port_call(0x12938, 0x13AAC);
+                SETW(D[1], W(D[1]) + 8);
+                SWAP(D[1]); SWAP(D[0]);
+                if (!W(D[7])) goto moved;
+                if (V16(0x4018) == 0x3C && W(D[7]) == 0x3C) goto moved;
+                port_call(0x129EC, 0x13ACE);
+                port_call(0x12CBA, 0x13AD2);
+                if (D[6] == 0x80000000u) goto moved;
+                D[6] -= 0x80000;
+            }
+            if (S32(D[6]) >= S32(V32(0x405C))) { SET32(0x405C, D[6]); SET32(0x4064, D[7]); SET32(0x4060, A[0]); }
+moved:
+            D[2] = D[0]; D[3] = D[1];
+            D[0] = V32(0x4034); D[1] = V32(0x4038);
+            D[2] -= D[0]; D[3] -= D[1];
+            if (D[2] != V32(0x403C) || D[3] != V32(0x4040)) {   /* the platform changed the movement */
+                if (V16(0x4024) == 0xFFFF || V16(0x4026) == 0xFFFF) goto blocked;
+                if (A[0] == V32(0x4044)) {
+                    if (D[2] == V32(0x4048) && D[3] == V32(0x404C)) goto blocked;
+                    SET32(0x4048, D[2]); SET32(0x404C, D[3]);
+                } else if (S16(V16(0x4044)) < 0) {
+                    SET32(0x4044, A[0]); SET32(0x4048, D[2]); SET32(0x404C, D[3]);
+                }
+                SET32(0x4050, A[0]);
+                SET32(0x4054, V32(0x4064)); SET32(0x4058, V32(0x405C));
+                goto again;
+            }
+        }
+        platform_next_from(0x13B7A);
+    }
+    goto end;
+blocked:
+    SET16(0x4012, V16(0x4012) | 0x80);
+end:
+    D[0] = ng_add32(D[2], D[0]);
+    D[1] = ng_add32(D[3], D[1]);
+    D[6] = V32(0x405C);
+    A[1] = V32(0x4060);
+    D[7] = V32(0x4064);
+    port_tail(0x13B92);
+}
+
 static const PortRoutine routines[] = {
     { 0x0C79FE, terrain_cell,  "terrain_cell",  0 },
     { 0x01AC4C, obj_distance,  "obj_distance",  0 },
     { 0x01ABCC, obj_world_pos, "obj_world_pos", 0 },
     { 0x012938, ground_probe,  "ground_probe",  0 },
+    { 0x01382A, platform_next, "platform_next", 0 },
+    { 0x013968, move_collide,  "move_collide",  PORT_IGN_STACK },
 };
 
 const PortGame port_mslugx = {

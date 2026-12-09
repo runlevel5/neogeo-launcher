@@ -37,6 +37,7 @@ bool port_is_yield(uint32_t pc);
 bool port_hooked(uint32_t pc);
 bool port_dispatch(uint32_t pc);              /* dispatcher: true if a native routine ran */
 void port_call(uint32_t addr, uint32_t ret);  /* native code: jsr addr (ret = the original return address) */
+void port_tail(uint32_t addr);                /* native code: finish the routine in the original code from addr */
 void port_stats(void);
 int  port_tick_vblanks(int *normal);         /* vblanks the last logic tick took; 0 = not known for this game */
 

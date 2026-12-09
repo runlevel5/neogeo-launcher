@@ -76,6 +76,16 @@ void port_call(uint32_t addr, uint32_t ret)
     CPU.pc &= 0xFFFFFF;
 }
 
+/* native code: go on in the original code at addr until the routine the native code replaces returns (the
+   return address is on the stack as at its entry) */
+void port_tail(uint32_t addr)
+{
+    CPU.pc = addr;
+    if (!recomp_run_until_return(!in_reference))
+        port_log("port: tail at %06x did not return (frame %llu)\n", addr, (unsigned long long)ng->frame);
+    CPU.pc &= 0xFFFFFF;
+}
+
 #define WRAM 0x100000u
 #define WRAM_SIZE 0x10000u
 static uint8_t ram0[WRAM_SIZE], ramn[WRAM_SIZE];
