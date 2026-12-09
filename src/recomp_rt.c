@@ -12,6 +12,7 @@
 #include <neogeorecomp/neogeo.h>
 #include "platform.h"
 #include "rt/ngl_host.h"
+#include "port.h"
 #include <sys/stat.h>
 int  ngl_mus_stopped(void);
 void ngl_mus_set_stopped(int s);
@@ -545,6 +546,7 @@ int recomp_run_to(int pos)
             continue;                                  /* costs no cycles, as in the interpreter */
         }
         hle_break_check(pc);
+        if (ngl_port && port_dispatch(pc)) continue;  /* native routine in place of the 68000 routine (port.c) */
         ng_func_t fn = lookup(pc);
         if (fn && verify_enabled) {
             ng_cpu_t s0 = CPU;
@@ -689,7 +691,8 @@ int recomp_run_to(int pos)
             int done = m68k_execute(1);
             ng_cycles += done > 0 ? done : 4;
             pc = m68k_get_reg(NULL, M68K_REG_PC) & 0xFFFFFF;
-        } while (ng_cycles < target && !ngl_seg_break && !lookup(pc) && !(pc >= 0xC00000 && pc < 0xD00000));
+        } while (ng_cycles < target && !ngl_seg_break && !lookup(pc) && !(pc >= 0xC00000 && pc < 0xD00000) &&
+                 !(ngl_port && port_hooked(pc)));
         in_musashi = false;
         from_musashi();
         sr_written = 0;                                /* Musashi took unmasked interrupts itself */
@@ -705,6 +708,71 @@ int recomp_run_to(int pos)
         CPU.pc |= ng_pc_hi;
     }
     return (int)(ng_cycles - start);
+}
+
+/* ---------- source port scaffolding (port.c) ------------------------------------
+ * recomp_run_free: run on for cyc of the 68000's cycles without time passing (untimed mode). The cycles are
+ * taken out of the line that just ended, so everything that asks for the line position still gets one inside
+ * the line. */
+void recomp_run_free(int cyc)
+{
+    int pos = recomp_line_now();
+    ng_cycles -= cyc;
+    ngl_seg_break = 0;
+    recomp_run_to(pos);
+    ngl_seg_break = 0;
+}
+
+bool recomp_cpu_stopped(void) { return CPU.stopped != 0; }
+void recomp_io_reset(void) { io_touched = false; nwlog[0] = nwlog[1] = 0; }
+bool recomp_io_touched(void) { return io_touched; }
+uint32_t recomp_peek32(uint32_t a)
+{
+    a = ngl_mirror(a & 0xFFFFFE);
+    return a < 0x200000 ? (uint32_t)ngl_ram[a] << 24 | (uint32_t)ngl_ram[a + 1] << 16 | (uint32_t)ngl_ram[a + 2] << 8 | ngl_ram[a + 3] : 0;
+}
+
+/* CPU.pc is the entry of a routine and its return address is on the stack: run until the routine has returned
+ * (PC = that address, stack pointer above it). No interrupts are taken and no time limit applies; hooks = native
+ * routines may replace translated ones on the way. false if the routine does not return this way. */
+bool recomp_run_until_return(bool hooks)
+{
+    uint32_t sp0 = CPU.a[7], ret = recomp_peek32(sp0) & 0xFFFFFF;
+    int64_t evt = ng_next_event;
+    bool ok = false;
+    for (long n = 0; n < 4000000 && !CPU.stopped; n++) {
+        ng_pc_hi = CPU.pc & 0xFF000000u;
+        CPU.pc &= 0xFFFFFF;
+        uint32_t pc = CPU.pc;
+        if (pc == ret && CPU.a[7] == sp0 + 4) { ok = true; break; }
+        if (pc >= 0xC00000 && pc < 0xD00000) { to_musashi(); hle_instr_hook(pc); from_musashi(); continue; }
+        if (hooks && ngl_port && port_dispatch(pc)) continue;
+        ng_func_t fn = lookup(pc);
+        if (fn) {
+            int64_t c0 = ng_cycles;
+            ng_next_event = INT64_MAX;
+            bad_dispatch_flag = 0;
+            fn();
+            if (!(bad_dispatch_flag && ng_cycles == c0)) continue;
+        }
+        if (pc >= WRAM_LO && pc < WRAM_HI && try_ram_modules(pc)) continue;
+        to_musashi();
+        m68k_set_irq(0);
+        in_musashi = true;
+        uint32_t a7;
+        do {
+            int done = m68k_execute(1);
+            ng_cycles += done > 0 ? done : 4;
+            pc = m68k_get_reg(NULL, M68K_REG_PC) & 0xFFFFFF;
+            a7 = m68k_get_reg(NULL, M68K_REG_A7);
+        } while (!lookup(pc) && !(pc >= 0xC00000 && pc < 0xD00000) && !(pc == ret && a7 == sp0 + 4) &&
+                 !(hooks && ngl_port && port_hooked(pc)) && !ngl_mus_stopped());
+        in_musashi = false;
+        from_musashi();
+    }
+    CPU.pc |= ng_pc_hi;
+    ng_next_event = evt;
+    return ok;
 }
 
 void recomp_stats(void)

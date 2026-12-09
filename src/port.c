@@ -1,0 +1,182 @@
+/* Source port scaffolding (experimental). Three pieces, all off unless asked for on the command line:
+ *
+ * --untimed     The 68000 keeps its clock only while the game waits. At the end of every picture line the CPU
+ *               runs on, without time passing, until it reaches one of the game's wait loops (PortGame.yield).
+ *               A logic tick therefore always finishes before the next frame: no slowdown. Video, sound and the
+ *               interrupts keep their timing.
+ * --port        Native routines (PortGame.routines) replace the translated 68000 routines at their addresses.
+ *               Every call and return of translated code passes the dispatcher, which calls port_dispatch.
+ * --port-check  Every call of a native routine is run twice from the same state: the native routine, then the
+ *               original code. Registers, flags and work RAM are compared; the original's result is kept, so a
+ *               wrong native routine cannot derail a check run. (It still differs slightly from a run without
+ *               --port: a checked call is not interrupted, so interrupts can arrive a few instructions later.)
+ *               Calls that touch I/O cannot be repeated and are counted as unchecked (the native routine's
+ *               result is kept).
+ *
+ * Native routines only run with a translated game (not in the interpreter). */
+#include "port.h"
+#include "ngcd.h"
+#include "recomp_rt.h"
+#include <neogeorecomp/bus.h>
+#include <string.h>
+#include <stdlib.h>
+
+int ngl_untimed, ngl_port, ngl_port_check;
+
+static const PortGame *const games[] = { &port_mslug3, &port_mslugx };
+static const PortGame *game;
+static uint8_t *hook_idx;                 /* per word address below $100000: routine index + 1 */
+static uint32_t env_yield[32]; static int n_env_yield;
+typedef struct { uint64_t calls, checked, mismatch, unchecked; } Stat;
+static Stat *stat;
+static int depth;                         /* > 0: inside a check */
+static bool in_reference;                 /* the original code is running for a check */
+
+void port_init(const char *set, uint32_t prom_hash)
+{
+    const char *e = getenv("NGL_YIELD");  /* experiments: hex addresses of wait loop instructions, comma separated */
+    while (e && *e && n_env_yield < 32) {
+        char *end;
+        env_yield[n_env_yield++] = (uint32_t)strtoul(e, &end, 16);
+        e = *end == ',' ? end + 1 : "";
+    }
+    for (size_t i = 0; i < sizeof games / sizeof *games; i++)
+        if (!strcasecmp(games[i]->set, set) && games[i]->prom_hash == prom_hash) game = games[i];
+    if ((ngl_untimed || ngl_port) && !game)
+        port_log("port: no port data for %s (P-ROM hash %08x)%s\n", set, prom_hash,
+                 ngl_untimed && !n_env_yield ? " - untimed mode needs wait loops (NGL_YIELD)" : "");
+    if (!game || !ngl_port) return;
+    hook_idx = calloc(0x80000, 1);
+    stat = calloc((size_t)game->nroutines, sizeof *stat);
+    for (int i = 0; i < game->nroutines && i < 255; i++)
+        if (game->routines[i].addr < 0x100000) hook_idx[game->routines[i].addr >> 1] = (uint8_t)(i + 1);
+    port_log("port: %s, %d native routine(s)%s\n", game->set, game->nroutines, ngl_port_check ? ", checking every call" : "");
+}
+
+bool port_is_yield(uint32_t pc)
+{
+    pc &= 0xFFFFFF;
+    for (int i = 0; i < n_env_yield; i++) if (env_yield[i] == pc) return true;
+    if (n_env_yield || !game) return false;
+    for (int i = 0; i < game->nyield; i++) if (game->yield[i] == pc) return true;
+    return false;
+}
+
+bool port_hooked(uint32_t pc)
+{
+    return hook_idx && !in_reference && pc < 0x100000 && !(pc & 1) && hook_idx[pc >> 1];
+}
+
+void port_call(uint32_t addr, uint32_t ret)
+{
+    ng_push32(ret | ng_pc_hi);
+    CPU.pc = addr;
+    if (!recomp_run_until_return(!in_reference))
+        port_log("port: call of %06x did not return (frame %llu)\n", addr, (unsigned long long)ng->frame);
+    CPU.pc &= 0xFFFFFF;
+}
+
+#define WRAM 0x100000u
+#define WRAM_SIZE 0x10000u
+static uint8_t ram0[WRAM_SIZE], ramn[WRAM_SIZE];
+
+static void report(const PortRoutine *r, const ng_cpu_t *n, const ng_cpu_t *o, uint32_t sp_lo, uint32_t sp_hi)
+{
+    static int shown;
+    if (shown++ >= 20) return;
+    port_log("PORT MISMATCH %s ($%06x), frame %llu (native / original)\n", r->name, r->addr, (unsigned long long)ng->frame);
+    for (int i = 0; i < 8; i++) {
+        if (n->d[i] != o->d[i] && !(r->ignore & PORT_IGN_D(i))) port_log("   D%d %08x / %08x\n", i, n->d[i], o->d[i]);
+        if (n->a[i] != o->a[i] && !(r->ignore & PORT_IGN_A(i))) port_log("   A%d %08x / %08x\n", i, n->a[i], o->a[i]);
+    }
+    if ((n->pc ^ o->pc) & 0xFFFFFF) port_log("   PC %06x / %06x\n", n->pc & 0xFFFFFF, o->pc & 0xFFFFFF);
+    if (!(r->ignore & PORT_IGN_FLAGS) && (n->x != o->x || n->n != o->n || n->z != o->z || n->v != o->v || n->c != o->c))
+        port_log("   XNZVC %d%d%d%d%d / %d%d%d%d%d\n", n->x, n->n, n->z, n->v, n->c, o->x, o->n, o->z, o->v, o->c);
+    int k = 0;
+    for (uint32_t a = 0; a < WRAM_SIZE && k < 8; a++) {
+        if (ramn[a] == ngl_ram[WRAM + a]) continue;
+        if ((r->ignore & PORT_IGN_STACK) && WRAM + a >= sp_lo && WRAM + a < sp_hi) continue;
+        port_log("   RAM %06x: %02x / %02x\n", WRAM + a, ramn[a], ngl_ram[WRAM + a]);
+        k++;
+    }
+}
+
+bool port_dispatch(uint32_t pc)
+{
+    if (!port_hooked(pc)) return false;
+    int idx = hook_idx[pc >> 1] - 1;
+    const PortRoutine *r = &game->routines[idx];
+    Stat *st = &stat[idx];
+    st->calls++;
+    if (!ngl_port_check || depth) { r->fn(); return true; }
+
+    /* check: native first, then the original from the same state */
+    depth++;
+    ng_cpu_t s0 = CPU; uint32_t hi0 = ng_pc_hi; int64_t c0 = ng_cycles; uint64_t i0 = ng_icount;
+    memcpy(ram0, ngl_ram + WRAM, WRAM_SIZE);
+    ngl_verify = 1; recomp_io_reset();
+    r->fn();
+    bool io = recomp_io_touched();
+    ng_cpu_t sn = CPU;
+    memcpy(ramn, ngl_ram + WRAM, WRAM_SIZE);
+
+    memcpy(ngl_ram + WRAM, ram0, WRAM_SIZE);
+    CPU = s0; ng_pc_hi = hi0; ng_cycles = c0; ng_icount = i0;
+    bool ok = false;
+    if (!io) {
+        recomp_io_reset();
+        in_reference = true;
+        ok = recomp_run_until_return(false);
+        in_reference = false;
+        io = recomp_io_touched();
+    }
+    ngl_verify = 0;
+    if (io || !ok) {                          /* not repeatable: run the native routine for real */
+        memcpy(ngl_ram + WRAM, ram0, WRAM_SIZE);
+        CPU = s0; ng_pc_hi = hi0; ng_cycles = c0; ng_icount = i0;
+        st->unchecked++;
+        depth--;
+        r->fn();
+        return true;
+    }
+    CPU.pc &= 0xFFFFFF;
+    st->checked++;
+    /* stack area the routine has left: below the stack pointer it returns with */
+    uint32_t sp_hi = CPU.a[7] & 0xFFFFFF, sp_lo = sp_hi > WRAM + 0x400 ? sp_hi - 0x400 : WRAM;
+    bool bad = ((sn.pc ^ CPU.pc) & 0xFFFFFF) != 0;
+    for (int i = 0; i < 8; i++) {
+        if (sn.d[i] != CPU.d[i] && !(r->ignore & PORT_IGN_D(i))) bad = true;
+        if (sn.a[i] != CPU.a[i] && !(r->ignore & PORT_IGN_A(i))) bad = true;
+    }
+    if (!(r->ignore & PORT_IGN_FLAGS) && (sn.x != CPU.x || sn.n != CPU.n || sn.z != CPU.z || sn.v != CPU.v || sn.c != CPU.c))
+        bad = true;
+    if (memcmp(ramn, ngl_ram + WRAM, WRAM_SIZE)) {
+        for (uint32_t a = 0; a < WRAM_SIZE && !bad; a++)
+            if (ramn[a] != ngl_ram[WRAM + a] && !((r->ignore & PORT_IGN_STACK) && WRAM + a >= sp_lo && WRAM + a < sp_hi))
+                bad = true;
+    }
+    if (bad) { st->mismatch++; report(r, &sn, &CPU, sp_lo, sp_hi); }
+    depth--;
+    return true;                              /* the original's result stays */
+}
+
+int port_tick_vblanks(int *normal)
+{
+    if (!game || !game->tick_addr) return 0;
+    if (normal) *normal = game->tick_normal;
+    return ng->ram[game->tick_addr & 0x1FFFFF];
+}
+
+void port_stats(void)
+{
+    if (!game || !ngl_port) return;
+    for (int i = 0; i < game->nroutines; i++) {
+        const PortRoutine *r = &game->routines[i];
+        if (ngl_port_check)
+            port_log("port: %-24s $%06x  %llu calls, %llu checked, %llu mismatches, %llu unchecked (I/O)\n", r->name, r->addr,
+                     (unsigned long long)stat[i].calls, (unsigned long long)stat[i].checked,
+                     (unsigned long long)stat[i].mismatch, (unsigned long long)stat[i].unchecked);
+        else
+            port_log("port: %-24s $%06x  %llu calls\n", r->name, r->addr, (unsigned long long)stat[i].calls);
+    }
+}

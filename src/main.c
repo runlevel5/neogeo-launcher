@@ -58,6 +58,7 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include "port.h"
 
 static NGCD machine;
 int ngl_int_carry;
@@ -310,6 +311,42 @@ static void run_68k_to(int pos)
 static int line_now_raw(void) { return recomp_active() ? recomp_line_now() : ngl_int_seg + ngl_int_carry; }
 static int line_now(void) { return ngl_pos_of(line_now_raw()); }
 
+/* Untimed mode (port.c): at the end of a line the 68000 runs on, without time passing, until the game waits
+   again (one of its wait loops, or STOP). Only work that started from a known wait loop is run on (a logic tick,
+   an interrupt handler): code that never passes one, such as the boot code or a loop that polls the line counter,
+   keeps its clock - without time passing it would never end. If the work does not come back to a wait loop
+   within UNTIMED_MAX chunks, it is such code as well: the game keeps its clock until it next reaches one. */
+#define UNTIMED_CHUNK 512
+#define UNTIMED_MAX   (8 * LINES_PER_FRAME * M68K_CYC_PER_LINE / UNTIMED_CHUNK)
+int ngl_mus_stopped(void);
+static void untimed_catch_up(void)
+{
+    static bool armed; static int reported;
+    uint32_t pc = (recomp_active() ? recomp_current_pc() : m68k_get_reg(NULL, M68K_REG_PC)) & 0xFFFFFF;
+    if (port_is_yield(pc)) { armed = true; return; }
+    if (!armed) return;
+    for (int n = 0; n < UNTIMED_MAX; n++) {
+        if (recomp_active()) {
+            if (recomp_cpu_stopped()) return;
+            recomp_run_free(UNTIMED_CHUNK);
+        } else {
+            if (ngl_mus_stopped()) return;
+            int seg = ngl_int_seg, carry = ngl_int_carry;
+            ngl_int_seg = ngl_cyc_line - UNTIMED_CHUNK; ngl_int_carry = 0;   /* positions stay inside the line */
+            ngl_seg_break = 0;
+            m68k_execute(UNTIMED_CHUNK);
+            ngl_seg_break = 0;
+            ngl_int_seg = seg; ngl_int_carry = carry;
+        }
+        pc = (recomp_active() ? recomp_current_pc() : m68k_get_reg(NULL, M68K_REG_PC)) & 0xFFFFFF;
+        if (port_is_yield(pc)) return;
+    }
+    armed = false;
+    if (reported++ < 5)
+        port_log("untimed: no wait loop reached after %d frames of work, PC=%06x (frame %llu) - timed until the next one\n",
+                 8, pc, (unsigned long long)ng->frame);
+}
+
 static void run_line_68k(int line)
 {
     if (recomp_active()) recomp_line_begin();
@@ -342,6 +379,7 @@ static void run_line_68k(int line)
     }
     /* the overhang into the next line counts from the line end, also when the last segment ended earlier */
     if (!recomp_active()) ngl_int_carry = line_now_raw() - ngl_cyc_line;
+    if (ngl_untimed) untimed_catch_up();
     ng->timer_count -= 384;
 }
 
@@ -466,6 +504,40 @@ static int resample(const int16_t *in, int n, int16_t *out, int max_out, double 
     return m;
 }
 
+/* ---------- frame rate display (F3, --show-fps) ------------------------------------------------
+ * SCREEN: frames shown per second. GAME: how often the game itself moves the picture. For a game with port data
+ * (port.h: the RAM byte with the vblanks of the last logic tick) that is its logic rate, and SLOW marks ticks
+ * that took longer than normal. For every other game it is the number of frames per second in which the sprite
+ * positions or zoom changed, which also drops when nothing moves. Averaged over the last second. */
+static bool show_fps;
+void present_set_hud(const char *s);
+static void hud_update(double now)
+{
+    static double t0, rate[60]; static int nframes, pos, slow[60];
+    static uint32_t last_hash;
+    static double screen_fps;
+    int normal = 0, v = port_tick_vblanks(&normal);
+    bool known = v > 0;
+    if (known) { rate[pos] = 1.0 / v; slow[pos] = v > normal; }
+    else {
+        uint32_t h = recomp_hash((const uint8_t *)&ng->vram[0x8000], 0x600 * 2);   /* zoom, Y and X of all sprites */
+        rate[pos] = h != last_hash; slow[pos] = 0;
+        last_hash = h;
+    }
+    pos = (pos + 1) % 60;
+    nframes++;
+    if (!t0) t0 = now;
+    if (now - t0 < 500) return;
+    screen_fps = nframes * 1000.0 / (now - t0);
+    t0 = now; nframes = 0;
+    double sum = 0; int nslow = 0;
+    for (int i = 0; i < 60; i++) { sum += rate[i]; nslow += slow[i]; }
+    char buf[96];
+    snprintf(buf, sizeof buf, "SCREEN %.1f  GAME %.1f%s", screen_fps, sum / 60.0 * screen_fps,
+             !known ? "" : nslow ? "  SLOW" : "");
+    present_set_hud(buf);
+}
+
 int gui_main(const char *argv0);   /* gui.cpp: library frontend */
 /* present.cpp: game window (OpenGL, slang shaders via librashader, in-game menu) */
 int  present_open(const char *game_path, int scale, bool fullscreen);
@@ -521,6 +593,10 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--verify")) recomp_enable_verify();
         else if (!strcmp(argv[i], "--interpreter")) force_interp = true;
         else if (!strcmp(argv[i], "--no-auto-recomp")) auto_recomp = false;
+        else if (!strcmp(argv[i], "--show-fps")) show_fps = true;
+        else if (!strcmp(argv[i], "--untimed")) ngl_untimed = 1;                    /* experimental, see port.c */
+        else if (!strcmp(argv[i], "--port")) ngl_port = 1;
+        else if (!strcmp(argv[i], "--port-check")) ngl_port = ngl_port_check = 1;
         else if (!strcmp(argv[i], "--learn") && i + 1 < argc) learn_dir = argv[++i];
         else if (!strcmp(argv[i], "--print-id")) print_id = true;
         else if (!strcmp(argv[i], "--print-wait")) print_wait = true;
@@ -626,6 +702,24 @@ int main(int argc, char **argv)
             return 0;
         }
         extern int ngl_cart; ngl_cart = 1;
+        {   /* experiment: NGL_PROM_PATCH=addr=byte[,addr=byte...] (hex) patches the decrypted P-ROM before the
+               game starts (frame rate experiments). The translation of a patched P-ROM no longer matches (other
+               hash), so the game then plays in the interpreter. */
+            const char *e = getenv("NGL_PROM_PATCH");
+            while (e && *e) {
+                char *end;
+                unsigned long a = strtoul(e, &end, 16);
+                if (*end != '=') break;
+                unsigned long v = strtoul(end + 1, &end, 16);
+                if (a < ng->prom_size) {
+                    port_log("patch: P-ROM %06lx: %02x -> %02lx\n", a, ng->prom[a], v & 0xFF);
+                    ng->prom[a] = (uint8_t)v;
+                    if (a < 0x100000) ng->ram[a] = (uint8_t)v;   /* the first MiB is mapped from its copy (cart.c) */
+                }
+                e = *end == ',' ? end + 1 : end;
+                if (*end != ',') break;
+            }
+        }
     } else {
     if (!disc_open(disc)) { fprintf(stderr, "could not read disc\n"); return 1; }
     if (print_id) { printf("%08x\n", disc_id()); return 0; }
@@ -718,6 +812,10 @@ int main(int argc, char **argv)
     if (cart)     /* report the P-ROM like a loaded program file; recomp_bank_changed reports banks when
                      switching */
         recomp_on_load("PROM", 0, ng->prom, ng->prom_size < 0x100000 ? ng->prom_size : 0x100000);
+    if (cart) {
+        if (ngl_port && !recomp_active()) { port_log("port: native routines need the translated game - off\n"); ngl_port = ngl_port_check = 0; }
+        port_init(ngl_game_name, recomp_hash(ng->prom, ng->prom_size < 0x100000 ? ng->prom_size : 0x100000));
+    }
     hle_boot();
     if (print_dips) { hle_print_dips(); return 0; }
     state_init(framebuf, sizeof framebuf, cart ? cart_id() : disc_id());
@@ -746,6 +844,18 @@ int main(int argc, char **argv)
                 if (ng->frame >= presses[k].frame && ng->frame < presses[k].frame + 6) {
                     ng->in_p1 |= presses[k].p1; ng->in_status |= presses[k].st; ngl_in_coin |= presses[k].coin;
                 }
+            {   /* test: NGL_AUTOPLAY=frame - from that frame on walk right, fire (A) in bursts, jump (B) and throw
+                   a grenade (C) now and then; no START (it pauses the game in home mode) */
+                static long ap = -2;
+                if (ap == -2) { const char *e = getenv("NGL_AUTOPLAY"); ap = e ? atol(e) : -1; }
+                if (ap >= 0 && (long)ng->frame >= ap) {
+                    long t = (long)ng->frame - ap;
+                    ng->in_p1 |= IN_RIGHT;
+                    if (t % 8 < 4) ng->in_p1 |= IN_A;
+                    if (t % 90 < 6) ng->in_p1 |= IN_B;
+                    if (t % 150 < 6) ng->in_p1 |= IN_C;
+                }
+            }
             {   /* Test: NGL_POKE=addr@frame writes the existing value back through the CPU write path (checks
                    detection of writes into translated code, behaviour stays the same) */
                 static long poke_adr = -1, poke_frame = -1; static int poke_init;
@@ -763,6 +873,15 @@ int main(int argc, char **argv)
             run_frame();
             if (st_save_at >= 0 && (long)ng->frame == st_save_at && !state_save(st_save_path))
                 fprintf(stderr, "state: %s\n", state_error());
+            {   /* diagnostics: NGL_WATCH=addr:file writes one RAM byte per frame (hex address below $200000) */
+                static FILE *wl; static int wl_init; static unsigned long wa;
+                if (!wl_init) {
+                    wl_init = 1;
+                    const char *e = getenv("NGL_WATCH"), *c = e ? strchr(e, ':') : NULL;
+                    if (c) { wa = strtoul(e, NULL, 16) & 0x1FFFFF; wl = fopen(c + 1, "w"); }
+                }
+                if (wl) fprintf(wl, "%llu %u\n", (unsigned long long)ng->frame, ng->ram[wa]);
+            }
             {   /* diagnostics: NGL_HASHLOG=file writes one RAM/VRAM hash per frame */
                 static FILE *hl; static int hl_init;
                 if (!hl_init) { hl_init = 1; const char *e = getenv("NGL_HASHLOG"); if (e) hl = fopen(e, "w"); }
@@ -803,6 +922,7 @@ int main(int argc, char **argv)
         }
         { extern void sound_stats(void); sound_stats(); }
         recomp_stats();
+        port_stats();
         if (learn_dir && recomp_active()) port_log("learn: %d new entries in %s/learned.txt\n", recomp_learned_new(), learn_dir);
         if (ng->trace) {
             int used = 0;
@@ -856,6 +976,7 @@ int main(int argc, char **argv)
                 if ((sc == SDL_SCANCODE_ESCAPE || sc == SDL_SCANCODE_F1) && !menu_was_open) present_toggle_menu();
                 if (sc == SDL_SCANCODE_F11) present_toggle_fullscreen();
                 if (sc == SDL_SCANCODE_F12) save_ppm("neogeo-launcher_screenshot.ppm");
+                if (sc == SDL_SCANCODE_F3) { show_fps = !show_fps; if (!show_fps) present_set_hud(""); }
                 if (!present_menu_active()) {
                     if (sc == SDL_SCANCODE_F5) state_action = 3;
                     if (sc == SDL_SCANCODE_F8) state_action = 4;
@@ -945,6 +1066,7 @@ int main(int argc, char **argv)
 
         if (!present_menu_active() && emulate) { /* the menu pauses the game */
             run_frame();
+            if (show_fps) hud_update(now_ms());
             int n = sound_fetch(abuf, 4096);
             int vol = present_volume();
             if (vol < 100) for (int i = 0; i < n * 2; i++) abuf[i] = (int16_t)(abuf[i] * vol / 100);

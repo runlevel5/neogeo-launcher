@@ -1504,8 +1504,43 @@ static void break_check(unsigned pc)
 
 void hle_break_check(unsigned int pc) { if (nbrk) { if (nbrk < 0) break_init(); if (nbrk) break_check(pc); } }
 
+/* diagnostics (interpreter): NGL_PCPROF=file@from-to adds up the 68000 cycles per instruction address over the
+   frames from..to-1 and writes "address cycles count" lines when frame `to` is reached. The cycles between two
+   hooks are charged to the earlier instruction; addresses in the bank window $200000-$2FFFFF are not told apart
+   by bank. */
+static void pcprof(unsigned int pc)
+{
+    static int on = -1; static long from, to; static char path[512];
+    static uint32_t *cyc, *cnt; static unsigned last_pc = ~0u; static int last_run;
+    if (on < 0) {
+        const char *e = getenv("NGL_PCPROF"), *at = e ? strrchr(e, '@') : NULL;
+        on = at && sscanf(at + 1, "%ld-%ld", &from, &to) == 2;
+        if (on) {
+            snprintf(path, sizeof path, "%.*s", (int)(at - e), e);
+            cyc = calloc(0x300000, sizeof *cyc); cnt = calloc(0x300000, sizeof *cnt);
+        }
+    }
+    if (on != 1) return;
+    long f = (long)ng->frame;
+    if (f >= to) {
+        FILE *o = fopen(path, "w");
+        for (unsigned a = 0; o && a < 0x300000; a++) if (cnt[a]) fprintf(o, "%06x %u %u\n", a, cyc[a], cnt[a]);
+        if (o) fclose(o);
+        on = 2;
+        return;
+    }
+    int run = m68k_cycles_run();
+    if (f >= from && last_pc < 0x300000) {
+        int d = run - last_run;
+        if (d < 0 || d > 400) d = 8;             /* a new time slice began: typical instruction */
+        cyc[last_pc] += (uint32_t)d; cnt[last_pc]++;
+    }
+    last_pc = pc & 0xFFFFFF; last_run = run;
+}
+
 void hle_instr_hook(unsigned int pc)
 {
+    pcprof(pc);
     if (pctrace) { if (pctrace < 0) pctrace = getenv("NGL_PCTRACE") != NULL; if (pctrace) pcring[pcpos++ & 63] = pc; }
     if (pctrace > 0) {   /* diagnostics: first place where the stack drops below $100000 */
         static int sp_reported;

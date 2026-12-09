@@ -62,6 +62,7 @@ static PFNGLBLITFRAMEBUFFERPROC p_glBlitFramebuffer;
 #include "savestate.h"
 
 extern "C" {
+void present_set_hud(const char *s);
 int present_state_slot(void);
 void present_state_slot_step(int d);
 void present_state_done(int action, bool ok, const char *msg);
@@ -1029,6 +1030,20 @@ void draw_toast()
     neoui::text(dl, vp->Pos.x + 10 * k, vp->Pos.y + 10 * k, sz, neoui::COL_WHITE, t, k);
 }
 
+/* frame rate display (F3 or --show-fps, main.c): one line in the top right corner */
+std::string hud_text;
+void draw_hud()
+{
+    if (hud_text.empty()) return;
+    ImGuiViewport *vp = ImGui::GetMainViewport();
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    float k = std::max(1.0f, std::floor(vp->Size.y / 360.0f)), sz = 8 * k;
+    std::string t = upper(hud_text);
+    float w = t.size() * sz + 8 * k, x = vp->Pos.x + vp->Size.x - 6 * k - w;
+    dl->AddRectFilled(ImVec2(x, vp->Pos.y + 6 * k), ImVec2(x + w, vp->Pos.y + 6 * k + sz + 8 * k), IM_COL32(0, 0, 0, 191));
+    neoui::text(dl, x + 4 * k, vp->Pos.y + 10 * k, sz, neoui::COL_WHITE, t, k);
+}
+
 /* test: NGL_PRESENT_SHOT=file.bmp@frame saves the window content */
 void test_shot()
 {
@@ -1162,6 +1177,8 @@ void present_state_slot_step(int d)
     say("STATE SLOT " + std::to_string(state_slot));
 }
 
+void present_set_hud(const char *s) { hud_text = s ? s : ""; }
+
 /* called by the main loop after it carried out a save (3) or load (4) */
 void present_state_done(int action, bool ok, const char *msg)
 {
@@ -1238,7 +1255,7 @@ int present_frame(const uint32_t *fb, int w, int h)
     }
     if (menu_open) menu.poll(pads);
     load_pending_preset();
-    if (menu_open) draw_menu(); else draw_toast();
+    if (menu_open) draw_menu(); else { draw_toast(); draw_hud(); }
     ImGui::Render();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
     test_shot();

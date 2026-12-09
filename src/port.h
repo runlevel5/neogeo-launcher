@@ -1,0 +1,52 @@
+/* Source port scaffolding (experimental, per game): untimed mode, native routines that replace translated ones by
+ * address, and a checker that compares each call of a native routine with the original code. See port.c. */
+#ifndef NGL_PORT_H
+#define NGL_PORT_H
+#include <stdint.h>
+#include <stdbool.h>
+
+/* A native routine: called by the dispatcher instead of the 68000 routine at addr, with the 68000 state in
+ * ng_cpu (CPU.pc = addr, the return address on the stack). It works on ng_cpu and the bus (neogeorecomp/bus.h)
+ * and leaves like the original: usually by popping the return address into CPU.pc. */
+typedef struct {
+    uint32_t addr;
+    void (*fn)(void);
+    const char *name;
+    uint32_t ignore;        /* PORT_IGN_*: state the checker does not compare */
+} PortRoutine;
+#define PORT_IGN_D(n)   (1u << (n))          /* data register n */
+#define PORT_IGN_A(n)   (1u << (8 + (n)))    /* address register n */
+#define PORT_IGN_FLAGS  (1u << 16)           /* X N Z V C */
+#define PORT_IGN_STACK  (1u << 17)           /* RAM below the stack pointer the routine returns with */
+
+/* A game the port knows: identified by the set name and the hash of the first MiB of its P-ROM. */
+typedef struct {
+    const char *set;
+    uint32_t prom_hash;
+    const uint32_t *yield; int nyield;        /* instruction addresses of the loops that wait for the next frame */
+    const PortRoutine *routines; int nroutines;
+    uint32_t tick_addr; int tick_normal;      /* RAM byte with the vblanks of the last logic tick, its normal value */
+} PortGame;
+
+extern int ngl_untimed;      /* --untimed: the 68000 is not limited by its clock between two waits */
+extern int ngl_port;         /* --port: native routines replace translated ones */
+extern int ngl_port_check;   /* --port-check: every call of a native routine is compared with the original */
+
+void port_init(const char *set, uint32_t prom_hash);
+bool port_is_yield(uint32_t pc);
+bool port_hooked(uint32_t pc);
+bool port_dispatch(uint32_t pc);              /* dispatcher: true if a native routine ran */
+void port_call(uint32_t addr, uint32_t ret);  /* native code: jsr addr (ret = the original return address) */
+void port_stats(void);
+int  port_tick_vblanks(int *normal);         /* vblanks the last logic tick took; 0 = not known for this game */
+
+/* recomp_rt.c */
+void recomp_run_free(int cyc);
+bool recomp_cpu_stopped(void);
+bool recomp_run_until_return(bool hooks);
+void recomp_io_reset(void);
+bool recomp_io_touched(void);
+uint32_t recomp_peek32(uint32_t a);
+
+extern const PortGame port_mslug3, port_mslugx;
+#endif
