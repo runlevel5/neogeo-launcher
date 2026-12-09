@@ -356,7 +356,6 @@ static void ground_step_h(void)
     D[2] = ng_sub32(D[6], D[2]);
     port_call(0x129EC, 0x1348A);
     if (!W(D[7])) {
-        PORT_UNTESTED("mslugx ground_step_h: slope class without ground");
         D[2] = ng_add32(D[6], D[2]);
         SET16(0x4012, V16(0x4012) | 0x100);
         step_done(0);
@@ -428,7 +427,6 @@ static void ground_step_v(void)
     D[3] = ng_sub32(D[6], D[3]);
     port_call(0x129EC, 0x13708);
     if (!W(D[7])) {
-        PORT_UNTESTED("mslugx ground_step_v: slope class without ground");
         D[3] = ng_add32(D[6], D[3]);
         SET16(0x4012, V16(0x4012) | 0x100);
         step_done(0);
@@ -872,8 +870,9 @@ ended:
  * strip x offset, y offset, a word with the number of columns and of tiles per column, then the tile numbers
  * column by column. One column = one hardware sprite of up to 16 tiles; columns are 16 pixels apart and are
  * skipped when they are off screen.
- * Variants: mirrored horizontally (columns run to the left), mirrored vertically (tiles are written bottom up).
- * The scaled variants ($AB7A, $DCDA) are still original code. */
+ * Variants: mirrored horizontally (columns run to the left), mirrored vertically (tiles are written bottom up),
+ * and scaled ($04 of the piece: width scale, $05: height scale, 255 = full size): the columns get narrower and
+ * the sprites the chip's zoom values. */
 static inline void vram32(uint32_t v) { ng_w32(A[6], v); }   /* A6 = $3C0000: address word, data word */
 
 /* switch to the bank of the piece's shape and point A3 at it */
@@ -892,24 +891,51 @@ static void shape_select(const char *who)
     SWAP(D[2]);
     A[3] = D[2];
 }
-/* one column = sprite D6.w + 1: X (D5.w), full zoom, and its tiles from A3 with the attributes in D1 */
-static void column_write(bool flip_v)
+/* one column = sprite D6.w + 1: X (D5.w), zoom, and its tiles from A3 with the attributes in D1. Scaled: the
+   width from D4 (upper byte) and the height scale of the piece, and the tile slots after the column's tiles
+   are cleared, because a scaled sprite can show more rows than it has tiles. */
+static void column_write(bool flip_v, bool scaled)
 {
     vram32((uint32_t)(uint16_t)(W(D[6]) + 0x8401) << 16 | W(D[5]));      /* SCB4: X */
-    vram32((uint32_t)(uint16_t)(W(D[6]) + 0x8001) << 16 | 0xFFFF);       /* SCB2: full size */
+    if (scaled) vram32((uint32_t)(uint16_t)(W(D[6]) + 0x8001) << 16 | (W(D[4]) & 0xFF00) | ng_r8(A[2] + 5));
+    else vram32((uint32_t)(uint16_t)(W(D[6]) + 0x8001) << 16 | 0xFFFF);  /* SCB2: full size */
     D[2] = 0x20000;
     D[0] = (uint16_t)((W(D[6]) + 1) << 6);                               /* SCB1: 64 words per sprite */
     if (flip_v) { SETB(D[0], B(D[0]) + B(D[7])); D[2] = 0u - D[2]; }
     SWAP(D[1]); SETW(D[1], W(D[0]) + 1); SWAP(D[1]);
     SWAP(D[0]);
-    for (int n = B(D[7]) / 2; n >= 0; n--) {
+    int n = B(D[7]) / 2 + 1;
+    for (int k = 0; k < n; k++) {
         SETW(D[0], ng_r16(A[3])); A[3] += 2;
         vram32(D[0]); D[0] += D[2];                                      /* tile number */
         vram32(D[1]); D[1] += D[2];                                      /* attributes */
     }
+    if (scaled) {
+        SETW(D[0], 0);
+        D[2] = 0x20000;
+        if (flip_v) D[0] = (D[0] & 0xFFFF) | (uint32_t)(uint16_t)((D[0] >> 16) + B(D[7]) + 4) << 16;
+        for (int k = n; k < 32; k++) { vram32(D[0]); D[0] += D[2]; }
+    }
 }
 
-static void tile_pass(bool down, bool flip_h, bool flip_v)
+/* a strip's X for a scaled piece: the x offset times (scale + 1) / 256, D4 = the fraction; D3.w = 16 times the
+   scale minus one pixel, which every column adds to the fraction to get its width */
+static void strip_x_scaled(void)
+{
+    D[2] = (uint32_t)ng_r8(A[2] + 4) + 1;
+    D[5] = (uint32_t)((int32_t)S16(W(D[5])) * (int32_t)S16(W(D[2])));
+    D[4] = B(D[5]);
+    D[5] &= ~0xFFu;
+    D[5] = (uint32_t)(S32(D[5]) >> 1);
+    D[3] = (uint32_t)(int32_t)S16(ng_r16(A[2])) << 7;
+    D[5] += D[3];
+    SETW(D[2], W(D[2]) << 4);
+    SETW(D[3], W(D[2]) - 0x100);
+}
+/* the step from one scaled column to the next: the width of a column in D4 (upper byte + 1 pixels) */
+static inline uint32_t scaled_step(void) { return (uint32_t)(uint16_t)((W(D[4]) + 0x100) & 0xFF00) >> 1; }
+
+static void tile_pass(bool down, bool flip_h, bool flip_v, bool scaled)
 {
     shape_select("tile_pass");
     SETW(D[6], ng_r16(A[4] + (down ? 6 : 4)));
@@ -923,27 +949,38 @@ static void tile_pass(bool down, bool flip_h, bool flip_v)
         SETW(D[5], ng_r16(A[3])); SETW(D[6], ng_r16(A[3] + 2)); SETW(D[7], ng_r16(A[3] + 4));
         A[3] += 6;
         if (flip_h) SETW(D[5], ~W(D[5]));
-        SETW(D[5], W(D[5]) + ng_r16(A[2]));
-        D[5] = (uint32_t)(int32_t)S16(W(D[5])) << 7;
-        D[4] = 0x800;
+        if (scaled) strip_x_scaled();
+        else {
+            SETW(D[5], W(D[5]) + ng_r16(A[2]));
+            D[5] = (uint32_t)(int32_t)S16(W(D[5])) << 7;
+            D[4] = 0x800;
+        }
         SWAP(D[6]);
         if (W(D[7]) < 0x100) goto end;
         SETW(D[7], W(D[7]) - 0x100);
         SETB(D[7], ((B(D[7]) - 1) & 0x1F) * 2);
         for (bool first = true;; first = false) {     /* columns */
-            if (!first && !flip_h) D[5] += D[4];
+            if (!first && !flip_h) { if (scaled) { D[2] = scaled_step(); D[5] += D[2]; } else D[5] += D[4]; }
             if (down ? S16(W(D[6])) <= S16(ng_r16(A[4] + 4)) : S16(W(D[6])) >= S16(ng_r16(A[4] + 6))) goto end;
-            if (flip_h) D[5] -= D[4];
-            D[2] = (uint32_t)(S32(D[5]) >> 1);
-            SETW(D[2], W(D[2]) + 0x200);
-            if (W(D[2]) >= 0x5000) {                  /* off screen: skip the column's tiles */
+            bool draw = true;
+            if (scaled) {
+                SETW(D[4], (W(D[4]) & 0xFF) + W(D[3]));
+                if (S16(W(D[4])) < 0) draw = false;   /* a column without width */
+            }
+            if (draw) {
+                if (flip_h) { if (scaled) { D[2] = scaled_step(); D[5] -= D[2]; } else D[5] -= D[4]; }
+                D[2] = (uint32_t)(S32(D[5]) >> 1);
+                SETW(D[2], W(D[2]) + 0x200);
+                if (W(D[2]) >= 0x5000) draw = false;  /* off screen */
+            }
+            if (draw) {
+                if (down) SETW(D[6], W(D[6]) - 1);
+                column_write(flip_v, scaled);
+                if (!down) SETW(D[6], W(D[6]) + 1);
+            } else {                                  /* skip the column's tiles */
                 D[2] = 2;
                 SETB(D[2], B(D[2]) + B(D[7]));
                 A[3] += SX16(W(D[2]));
-            } else {
-                if (down) SETW(D[6], W(D[6]) - 1);
-                column_write(flip_v);
-                if (!down) SETW(D[6], W(D[6]) + 1);
             }
             if (W(D[7]) < 0x100) { SETW(D[7], W(D[7]) - 0x100); break; }
             SETW(D[7], W(D[7]) - 0x100);
@@ -956,14 +993,22 @@ end:
     ng_w16(A[4] + (down ? 6 : 4), W(D[6]));
     rts();
 }
-static void tile_pass_up(void)     { tile_pass(false, false, false); }
-static void tile_pass_up_h(void)   { tile_pass(false, true,  false); }
-static void tile_pass_up_v(void)   { tile_pass(false, false, true); }
-static void tile_pass_up_hv(void)  { tile_pass(false, true,  true); }
-static void tile_pass_dn(void)     { tile_pass(true,  false, false); }
-static void tile_pass_dn_h(void)   { tile_pass(true,  true,  false); }
-static void tile_pass_dn_v(void)   { tile_pass(true,  false, true); }
-static void tile_pass_dn_hv(void)  { tile_pass(true,  true,  true); }
+static void tile_pass_up(void) { tile_pass(false, false, false, false); }
+static void tile_pass_up_s(void) { tile_pass(false, false, false, true); }
+static void tile_pass_up_h(void) { tile_pass(false, true,  false, false); }
+static void tile_pass_up_h_s(void) { tile_pass(false, true,  false, true); }
+static void tile_pass_up_v(void) { tile_pass(false, false, true, false); }
+static void tile_pass_up_v_s(void) { PORT_UNTESTED("mslugx scaled tile_pass_up_v"); tile_pass(false, false, true, true); }
+static void tile_pass_up_hv(void) { tile_pass(false, true,  true, false); }
+static void tile_pass_up_hv_s(void) { PORT_UNTESTED("mslugx scaled tile_pass_up_hv"); tile_pass(false, true,  true, true); }
+static void tile_pass_dn(void) { tile_pass(true,  false, false, false); }
+static void tile_pass_dn_s(void) { tile_pass(true,  false, false, true); }
+static void tile_pass_dn_h(void) { tile_pass(true,  true,  false, false); }
+static void tile_pass_dn_h_s(void) { tile_pass(true,  true,  false, true); }
+static void tile_pass_dn_v(void) { tile_pass(true,  false, true, false); }
+static void tile_pass_dn_v_s(void) { PORT_UNTESTED("mslugx scaled tile_pass_dn_v"); tile_pass(true,  false, true, true); }
+static void tile_pass_dn_hv(void) { tile_pass(true,  true,  true, false); }
+static void tile_pass_dn_hv_s(void) { PORT_UNTESTED("mslugx scaled tile_pass_dn_hv"); tile_pass(true,  true,  true, true); }
 /* ---------- sprite drawing: the Y pass ($A0A6 and $A0E6 tables) ----------
  * Called for every piece of the frame that is about to be shown ($11E60, in the vertical blank). It walks the
  * shape like the tile pass and gives every column's sprite its Y position and height (SCB3: the strip's y
@@ -971,7 +1016,7 @@ static void tile_pass_dn_hv(void)  { tile_pass(true,  true,  true); }
  * $06 of the allocator, downwards: from $04 on) need nothing else; for the others - the tile pass ran out of
  * its share, the Y pass may use the whole area - it writes the column as well.
  * Mirrored vertically, the strip's y offset counts from its lower edge. */
-static void y_pass(bool down, bool flip_h, bool flip_v)
+static void y_pass(bool down, bool flip_h, bool flip_v, bool scaled)
 {
     shape_select("y_pass");
     SETW(D[6], ng_r16(A[4] + (down ? 6 : 4)));
@@ -986,37 +1031,60 @@ static void y_pass(bool down, bool flip_h, bool flip_v)
         A[3] += 6;
         if (flip_h) SETW(D[5], ~W(D[5]));
         if (flip_v) { D[4] = (uint16_t)(B(D[7]) << 4); SETW(D[6], ~W(D[6]) + W(D[4])); }
-        SETW(D[5], W(D[5]) + ng_r16(A[2]));
-        D[5] = (uint32_t)(int32_t)S16(W(D[5])) << 7;
-        SETW(D[6], W(D[6]) + ng_r16(A[2] + 2));
-        SETW(D[6], W(D[6]) << 7);
-        SETB(D[6], B(D[6]) | B(D[7]));
-        D[4] = 0x800;
+        if (scaled) {                                 /* y offset and height times (scale + 1) / 256 */
+            D[2] = (uint32_t)ng_r8(A[2] + 5) + 1;
+            D[3] = (uint32_t)((int32_t)S16(W(D[6])) * (int32_t)S16(W(D[2])));
+            D[3] &= ~0xFFu;
+            D[3] = (uint32_t)(S32(D[3]) >> 1);
+            SETW(D[6], W(D[3]));
+            SETW(D[3], ng_r16(A[2] + 2));
+            SETW(D[3], W(D[3]) << 7);
+            SETW(D[6], W(D[6]) + W(D[3]));
+            D[3] = (uint32_t)B(D[7]) * W(D[2]);
+            SETW(D[3], W(D[3]) + 0xFF);
+            SETW(D[3], W(D[3]) >> 8);
+            SETB(D[6], B(D[6]) | B(D[3]));
+            strip_x_scaled();
+        } else {
+            SETW(D[5], W(D[5]) + ng_r16(A[2]));
+            D[5] = (uint32_t)(int32_t)S16(W(D[5])) << 7;
+            SETW(D[6], W(D[6]) + ng_r16(A[2] + 2));
+            SETW(D[6], W(D[6]) << 7);
+            SETB(D[6], B(D[6]) | B(D[7]));
+            D[4] = 0x800;
+        }
         SWAP(D[6]);
         if (W(D[7]) < 0x100) goto end;
         SETW(D[7], W(D[7]) - 0x100);
         SETB(D[7], ((B(D[7]) - 1) & 0x1F) * 2);
         for (bool first = true;; first = false) {     /* columns */
-            if (!first && !flip_h) D[5] += D[4];
+            if (!first && !flip_h) { if (scaled) { D[2] = scaled_step(); D[5] += D[2]; } else D[5] += D[4]; }
             if (down ? S16(W(D[6])) <= S16(ng_r16(A[4])) : S16(W(D[6]) - ng_r16(A[4] + 2)) >= 0) goto end;
-            if (flip_h) D[5] -= D[4];
-            D[2] = (uint32_t)(S32(D[5]) >> 1);
-            SETW(D[2], W(D[2]) + 0x200);
-            bool write = false;
-            if (W(D[2]) < 0x5000) {                   /* on screen */
+            bool shown = true, write = false;
+            if (scaled) {
+                SETW(D[4], (W(D[4]) & 0xFF) + W(D[3]));
+                if (S16(W(D[4])) < 0) shown = false;  /* a column without width */
+            }
+            if (shown) {
+                if (flip_h) { if (scaled) { D[2] = scaled_step(); D[5] -= D[2]; } else D[5] -= D[4]; }
+                D[2] = (uint32_t)(S32(D[5]) >> 1);
+                SETW(D[2], W(D[2]) + 0x200);
+                if (W(D[2]) >= 0x5000) shown = false; /* off screen */
+            }
+            if (shown) {
                 if (down) SETW(D[6], W(D[6]) - 1);
                 D[2] = 0x8201;
                 D[0] = D[6];
                 SETW(D[0], W(D[0]) + 0x8201);
                 SWAP(D[0]);
                 vram32(D[0]);                         /* SCB3: Y and height */
-                if (ngl_port_render) {                /* the same column for the host renderer */
+                if (ngl_port_render && !scaled) {     /* the same column for the host renderer */
                     uint16_t t[32]; int nt = B(D[7]) / 2 + 1;
                     for (int k = 0; k < nt && k < 32; k++) t[k] = ng_r16(A[3] + 2 * (uint32_t)k);
                     pr_column(W(D[6]) + 1, W(D[5]), (uint16_t)(D[6] >> 16), W(D[1]), t, nt, flip_v);
                 }
                 write = down ? S16(W(D[6]) - ng_r16(A[4] + 4)) < 0 : S16(W(D[6]) - ng_r16(A[4] + 6)) >= 0;
-                if (write) { PORT_UNTESTED("mslugx y_pass: column the tile pass has not prepared"); column_write(flip_v); }
+                if (write) column_write(flip_v, scaled);
                 if (!down) SETW(D[6], W(D[6]) + 1);
             }
             if (!write) {                             /* skip the column's tiles */
@@ -1035,14 +1103,22 @@ end:
     ng_w16(A[4] + (down ? 6 : 4), W(D[6]));
     rts();
 }
-static void y_pass_up(void)     { y_pass(false, false, false); }
-static void y_pass_up_h(void)   { y_pass(false, true,  false); }
-static void y_pass_up_v(void)   { y_pass(false, false, true); }
-static void y_pass_up_hv(void)  { y_pass(false, true,  true); }
-static void y_pass_dn(void)     { y_pass(true,  false, false); }
-static void y_pass_dn_h(void)   { y_pass(true,  true,  false); }
-static void y_pass_dn_v(void)   { y_pass(true,  false, true); }
-static void y_pass_dn_hv(void)  { y_pass(true,  true,  true); }
+static void y_pass_up(void) { y_pass(false, false, false, false); }
+static void y_pass_up_s(void) { y_pass(false, false, false, true); }
+static void y_pass_up_h(void) { y_pass(false, true,  false, false); }
+static void y_pass_up_h_s(void) { y_pass(false, true,  false, true); }
+static void y_pass_up_v(void) { y_pass(false, false, true, false); }
+static void y_pass_up_v_s(void) { PORT_UNTESTED("mslugx scaled y_pass_up_v"); y_pass(false, false, true, true); }
+static void y_pass_up_hv(void) { y_pass(false, true,  true, false); }
+static void y_pass_up_hv_s(void) { PORT_UNTESTED("mslugx scaled y_pass_up_hv"); y_pass(false, true,  true, true); }
+static void y_pass_dn(void) { y_pass(true,  false, false, false); }
+static void y_pass_dn_s(void) { y_pass(true,  false, false, true); }
+static void y_pass_dn_h(void) { y_pass(true,  true,  false, false); }
+static void y_pass_dn_h_s(void) { y_pass(true,  true,  false, true); }
+static void y_pass_dn_v(void) { y_pass(true,  false, true, false); }
+static void y_pass_dn_v_s(void) { PORT_UNTESTED("mslugx scaled y_pass_dn_v"); y_pass(true,  false, true, true); }
+static void y_pass_dn_hv(void) { y_pass(true,  true,  true, false); }
+static void y_pass_dn_hv_s(void) { PORT_UNTESTED("mslugx scaled y_pass_dn_hv"); y_pass(true,  true,  true, true); }
 /* $11E60: the Y pass of a frame, called in the vertical blank. When a new frame is ready ($1946(A5) differs
  * from $1947(A5)) it walks that frame's draw list through the Y pass table and hides the sprites that are left;
  * still the original code from its second instruction on. For the host renderer the columns the Y pass shows
@@ -1110,6 +1186,23 @@ static const PortRoutine routines[] = {
     { 0x00EFB4, y_pass_dn_v,  "y_pass_dn_v",  TILE_PASS_IGN },
     { 0x00F274, y_pass_dn_hv, "y_pass_dn_hv", TILE_PASS_IGN },
     { 0x011E60, y_pass_frame, "y_pass_frame", PORT_IGN_STACK },
+    /* the scaled variants: the upper halves of the four jump tables */
+    { 0x00A096, tile_pass_up_s, "tile_pass_up scaled (table)", TILE_PASS_IGN },
+    { 0x00A09A, tile_pass_up_h_s, "tile_pass_up_h scaled (table)", TILE_PASS_IGN },
+    { 0x00A09E, tile_pass_up_v_s, "tile_pass_up_v scaled (table)", TILE_PASS_IGN },
+    { 0x00A0A2, tile_pass_up_hv_s, "tile_pass_up_hv scaled (table)", TILE_PASS_IGN },
+    { 0x00A0B6, y_pass_up_s, "y_pass_up scaled (table)", TILE_PASS_IGN },
+    { 0x00A0BA, y_pass_up_h_s, "y_pass_up_h scaled (table)", TILE_PASS_IGN },
+    { 0x00A0BE, y_pass_up_v_s, "y_pass_up_v scaled (table)", TILE_PASS_IGN },
+    { 0x00A0C2, y_pass_up_hv_s, "y_pass_up_hv scaled (table)", TILE_PASS_IGN },
+    { 0x00A0D6, tile_pass_dn_s, "tile_pass_dn scaled (table)", TILE_PASS_IGN },
+    { 0x00A0DA, tile_pass_dn_h_s, "tile_pass_dn_h scaled (table)", TILE_PASS_IGN },
+    { 0x00A0DE, tile_pass_dn_v_s, "tile_pass_dn_v scaled (table)", TILE_PASS_IGN },
+    { 0x00A0E2, tile_pass_dn_hv_s, "tile_pass_dn_hv scaled (table)", TILE_PASS_IGN },
+    { 0x00A0F6, y_pass_dn_s, "y_pass_dn scaled (table)", TILE_PASS_IGN },
+    { 0x00A0FA, y_pass_dn_h_s, "y_pass_dn_h scaled (table)", TILE_PASS_IGN },
+    { 0x00A0FE, y_pass_dn_v_s, "y_pass_dn_v scaled (table)", TILE_PASS_IGN },
+    { 0x00A102, y_pass_dn_hv_s, "y_pass_dn_hv scaled (table)", TILE_PASS_IGN },
 };
 
 const PortGame port_mslugx = {

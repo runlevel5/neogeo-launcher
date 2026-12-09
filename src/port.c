@@ -138,8 +138,8 @@ bool port_dispatch(uint32_t pc)
     r->fn();
     const void *log; size_t bytes;
     int nw = recomp_io_writes(&log, &bytes);
-    static uint8_t iolog_n[4096 * 16]; size_t bytes_n = bytes;
-    if (nw > 0) memcpy(iolog_n, log, bytes);
+    static uint8_t iolog_n[65536 * 12]; size_t bytes_n = bytes;
+    if (nw > 0 && bytes <= sizeof iolog_n) memcpy(iolog_n, log, bytes);
     ng_cpu_t sn = CPU;
     memcpy(ramn, ngl_ram + WRAM, WRAM_SIZE);
 

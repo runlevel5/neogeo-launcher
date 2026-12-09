@@ -213,7 +213,7 @@ static uint64_t vf_iocycdiff; static uint32_t io_pc[64]; static uint64_t io_n[64
 
 int ngl_port_bank_through;
 /* writes outside the RAM while verifying (they are not carried out): kept in order for the port checker */
-#define IOW_MAX 4096
+#define IOW_MAX 65536         /* a frame's sprite drawing is a few thousand */
 static struct { uint32_t a, v; int size; } iow[IOW_MAX];
 static int niow; static bool iow_over;
 void ngl_verify_io(void) { io_touched = true; }

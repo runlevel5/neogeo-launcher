@@ -131,12 +131,16 @@ routines each:
 
 | Table | Pass | Sprite area | State |
 |---|---|---|---|
-| `$00A086` | tile pass: tiles, attributes, X, full zoom | filled upwards | native (`tile_pass`), scaled variant original |
-| `$00A0C6` | tile pass | filled downwards | native, scaled variant original |
-| `$00A0A6` | Y pass: Y position and height, called from `$011E60` in the vertical blank | upwards | native (`y_pass`), scaled variant original |
-| `$00A0E6` | Y pass | downwards | native, scaled variant original |
+| `$00A086` | tile pass: tiles, attributes, X, zoom | filled upwards | native (`tile_pass`) |
+| `$00A0C6` | tile pass | filled downwards | native |
+| `$00A0A6` | Y pass: Y position and height, called from `$011E60` in the vertical blank | upwards | native (`y_pass`) |
+| `$00A0E6` | Y pass | downwards | native |
 
-The five routines of a table are: plain, mirrored horizontally, mirrored vertically, both, scaled. Frames
+The eight routines of a table are: plain, mirrored horizontally, mirrored vertically, both, and the same four
+scaled. A scaled piece (`$04` width scale, `$05` height scale, 255 = full size) gets narrower columns - the x
+offsets and a running fraction times (scale + 1) / 256 - the chip's zoom values, a height rounded up, and the
+unused tile slots of its sprites cleared. Checked: scaled plain and mirrored horizontally, in both directions
+and both passes; scaled and mirrored vertically never ran in any test (`PORT_UNTESTED`). Frames
 alternate between the two sprite areas, so a frame's sprites are prepared while the previous frame is still
 shown, and the Y pass switches over in the vertical blank. The eight unscaled routines of each pass are one
 native routine with three switches; 116,289 calls of the tile pass and 116,227 of the Y pass checked, with the
@@ -188,7 +192,7 @@ the list and tells, per pixel, which of its own sprites is there; the renderer d
 ordered by sprite number, under the text layer.
 
 A sprite is only taken over while the video RAM holds exactly what the list says. Otherwise the chip keeps
-it: scaled pieces (still original code), sprites hidden since, and the first frames of a scene before the tile
+it: scaled pieces (the renderer does not scale), sprites hidden since, and the first frames of a scene before the tile
 pass has written the tiles (0.14 columns per frame in the test run).
 
 The chip shows at most 96 sprites per line; the renderer shows all (`--port-render`) or applies the same limit
@@ -198,8 +202,8 @@ line, 1,108 lines in 80 frames above the limit. With the limit the picture is th
 into); the game state is the same in every frame. Without the untimed mode more single frames differ (131),
 where a late Y pass changes sprites while the picture is being drawn.
 
-Still to do (stage 5): the scaled variants; the two loops that walk the draw list; the routines that hide
-unused sprites; the background, which is still the chip's.
+Still to do (stage 5): scaled pieces in the host renderer (they stay with the chip); the two loops that walk
+the draw list; the routines that hide unused sprites; the background, which is still the chip's.
 
 Object layout seen so far (16.16 fixed point): `$00/$04` own position, `$10` parent object, `$14/$18` world
 position, `$1C/$20` world position of the previous frame, `$24` frame stamp, `$25` carry flags, `$2E` shape
@@ -218,4 +222,6 @@ ground class), `$401C`-`$4022` limits, `$69CC` vertical offset.
 - Next candidates by work: `$00698C` (palette manager, 7 %) and `$0113EA` (draw list sort, 6 %); the other
   animation commands; the background (`$0C75EE`).
 - The main wait loop stirs the random number, so untimed mode draws other random numbers than the hardware.
-- The test run only covers the start of mission 1 and the attract demos.
+- The test run only covers the start of mission 1 and the attract demos. Four save states of mission 2 (the
+  pyramid and its boss, arcade mode) passed all checks as well: `tools/port_test.py --state slot.state --mvs`.
+- A state saved with translated code crashes the interpreter when loaded there (also in launcher 0.16).
