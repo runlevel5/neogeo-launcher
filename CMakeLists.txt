@@ -69,7 +69,7 @@ target_compile_options(imgui PRIVATE -w)
 add_executable(neogeo-launcher
   src/main.c src/bus68k.c src/hle_bios.c src/video.c src/disc.c src/cart.c src/cart_prot.c src/sound.cpp
   src/recomp_rt.c src/savestate.c src/gui.cpp src/settings.cpp src/neoui.cpp src/controls_ui.cpp src/present.cpp
-  src/platform.c src/port.c src/port_mslug3.c src/port_mslugx.c third_party/neogeorecomp/src/cpu.c)
+  src/platform.c src/port.c src/port_render.c src/port_mslug3.c src/port_mslugx.c third_party/neogeorecomp/src/cpu.c)
 target_compile_definitions(neogeo-launcher PRIVATE NGL_VERSION="${NGL_VERSION}")
 find_package(OpenGL REQUIRED)
 target_include_directories(neogeo-launcher PRIVATE src src/rt third_party/librashader ${CMAKE_SOURCE_DIR}/third_party/libchdr/deps/miniz-3.1.2 third_party/neogeorecomp/include ${SDL2_INCLUDE_DIRS} ${CMAKE_SOURCE_DIR}/third_party/chips/chips)

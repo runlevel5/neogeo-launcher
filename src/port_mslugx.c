@@ -7,9 +7,12 @@
  *          then one logic tick from $3A42 (30 logic ticks per second). Now and then the loop does a little work
  *          at $39BA-$3A34 on the way.
  *   $1B4C, $1B8C  sound commands with handshake: poll the Z80's reply at $320000 with a time limit
- *   $10091C routine the game copies into work RAM: sets $7E8C(A5) and waits until the vblank handler clears it */
+ *   $10091C routine the game copies into work RAM: sets $7E8C(A5) and waits until the vblank handler clears it
+ *   $11D08 the tile pass waits until the Y pass has taken over the previous frame ($1946 = $1947 of A5); it
+ *          never had to in the test run */
 static const uint32_t yield[] = {
     0x39B0, 0x39B6, 0x3A38, 0x3A3E,
+    0x11D08, 0x11D0C,
     0x1B4C, 0x1B52, 0x1B58, 0x1B5A, 0x1B5C, 0x1B60,
     0x1B8C, 0x1B92, 0x1B98, 0x1B9A, 0x1B9C,
     0x10091C, 0x100920,
@@ -873,7 +876,8 @@ ended:
  * The scaled variants ($AB7A, $DCDA) are still original code. */
 static inline void vram32(uint32_t v) { ng_w32(A[6], v); }   /* A6 = $3C0000: address word, data word */
 
-static void tile_pass(bool down, bool flip_h, bool flip_v)
+/* switch to the bank of the piece's shape and point A3 at it */
+static void shape_select(const char *who)
 {
     D[2] = ng_r32(A[2] + 8);
     SWAP(D[2]);
@@ -882,11 +886,32 @@ static void tile_pass(bool down, bool flip_h, bool flip_v)
     ng_w16(A[5] - 0x7FEC, W(D[2]));
     ng_w16(0x2FFFF0, W(D[2]));
     for (int n = 0; ng_r8(0x2FFFFF) != B(D[2]); n++)
-        if (n > 100000) { port_log("port: mslugx tile_pass: bank %02x does not answer\n", B(D[2])); break; }
+        if (n > 100000) { port_log("port: mslugx %s: bank %02x does not answer\n", who, B(D[2])); break; }
     SETB(D[2], 2);
     SETW(D[2], (uint16_t)(W(D[2]) << 4 | W(D[2]) >> 12));
     SWAP(D[2]);
     A[3] = D[2];
+}
+/* one column = sprite D6.w + 1: X (D5.w), full zoom, and its tiles from A3 with the attributes in D1 */
+static void column_write(bool flip_v)
+{
+    vram32((uint32_t)(uint16_t)(W(D[6]) + 0x8401) << 16 | W(D[5]));      /* SCB4: X */
+    vram32((uint32_t)(uint16_t)(W(D[6]) + 0x8001) << 16 | 0xFFFF);       /* SCB2: full size */
+    D[2] = 0x20000;
+    D[0] = (uint16_t)((W(D[6]) + 1) << 6);                               /* SCB1: 64 words per sprite */
+    if (flip_v) { SETB(D[0], B(D[0]) + B(D[7])); D[2] = 0u - D[2]; }
+    SWAP(D[1]); SETW(D[1], W(D[0]) + 1); SWAP(D[1]);
+    SWAP(D[0]);
+    for (int n = B(D[7]) / 2; n >= 0; n--) {
+        SETW(D[0], ng_r16(A[3])); A[3] += 2;
+        vram32(D[0]); D[0] += D[2];                                      /* tile number */
+        vram32(D[1]); D[1] += D[2];                                      /* attributes */
+    }
+}
+
+static void tile_pass(bool down, bool flip_h, bool flip_v)
+{
+    shape_select("tile_pass");
     SETW(D[6], ng_r16(A[4] + (down ? 6 : 4)));
     SETW(D[7], ng_r16(A[3])); A[3] += 2;
     SETB(D[1], B(D[1]) ^ B(D[7]));
@@ -917,25 +942,15 @@ static void tile_pass(bool down, bool flip_h, bool flip_v)
                 A[3] += SX16(W(D[2]));
             } else {
                 if (down) SETW(D[6], W(D[6]) - 1);
-                vram32((uint32_t)(uint16_t)(W(D[6]) + 0x8401) << 16 | W(D[5]));      /* SCB4: X */
-                vram32((uint32_t)(uint16_t)(W(D[6]) + 0x8001) << 16 | 0xFFFF);       /* SCB2: full size */
-                D[2] = 0x20000;
-                D[0] = (uint16_t)((W(D[6]) + 1) << 6);                               /* SCB1: 64 words per sprite */
-                if (flip_v) { SETB(D[0], B(D[0]) + B(D[7])); D[2] = 0u - D[2]; }
-                SWAP(D[1]); SETW(D[1], W(D[0]) + 1); SWAP(D[1]);
-                SWAP(D[0]);
-                for (int n = B(D[7]) / 2; n >= 0; n--) {
-                    SETW(D[0], ng_r16(A[3])); A[3] += 2;
-                    vram32(D[0]); D[0] += D[2];                                      /* tile number */
-                    vram32(D[1]); D[1] += D[2];                                      /* attributes */
-                }
+                column_write(flip_v);
                 if (!down) SETW(D[6], W(D[6]) + 1);
             }
             if (W(D[7]) < 0x100) { SETW(D[7], W(D[7]) - 0x100); break; }
             SETW(D[7], W(D[7]) - 0x100);
         }
-        if (D[7] < 0x1000000) break;
-        D[7] -= 0x1000000;
+        bool last = D[7] < 0x1000000;
+        D[7] -= 0x1000000;                            /* the strip counter is the top byte */
+        if (last) break;
     }
 end:
     ng_w16(A[4] + (down ? 6 : 4), W(D[6]));
@@ -949,6 +964,99 @@ static void tile_pass_dn(void)     { tile_pass(true,  false, false); }
 static void tile_pass_dn_h(void)   { tile_pass(true,  true,  false); }
 static void tile_pass_dn_v(void)   { tile_pass(true,  false, true); }
 static void tile_pass_dn_hv(void)  { tile_pass(true,  true,  true); }
+/* ---------- sprite drawing: the Y pass ($A0A6 and $A0E6 tables) ----------
+ * Called for every piece of the frame that is about to be shown ($11E60, in the vertical blank). It walks the
+ * shape like the tile pass and gives every column's sprite its Y position and height (SCB3: the strip's y
+ * offset plus the piece's y, and the number of tiles). Sprites the tile pass has prepared (upwards: below
+ * $06 of the allocator, downwards: from $04 on) need nothing else; for the others - the tile pass ran out of
+ * its share, the Y pass may use the whole area - it writes the column as well.
+ * Mirrored vertically, the strip's y offset counts from its lower edge. */
+static void y_pass(bool down, bool flip_h, bool flip_v)
+{
+    shape_select("y_pass");
+    SETW(D[6], ng_r16(A[4] + (down ? 6 : 4)));
+    SETW(D[7], ng_r16(A[3])); A[3] += 2;
+    SETB(D[1], B(D[1]) ^ B(D[7]));
+    if (W(D[7]) < 0x100) goto end;
+    SETW(D[7], W(D[7]) - 0x100);
+    SWAP(D[7]);
+    for (;;) {                                        /* strips */
+        SWAP(D[6]);
+        SETW(D[5], ng_r16(A[3])); SETW(D[6], ng_r16(A[3] + 2)); SETW(D[7], ng_r16(A[3] + 4));
+        A[3] += 6;
+        if (flip_h) SETW(D[5], ~W(D[5]));
+        if (flip_v) { D[4] = (uint16_t)(B(D[7]) << 4); SETW(D[6], ~W(D[6]) + W(D[4])); }
+        SETW(D[5], W(D[5]) + ng_r16(A[2]));
+        D[5] = (uint32_t)(int32_t)S16(W(D[5])) << 7;
+        SETW(D[6], W(D[6]) + ng_r16(A[2] + 2));
+        SETW(D[6], W(D[6]) << 7);
+        SETB(D[6], B(D[6]) | B(D[7]));
+        D[4] = 0x800;
+        SWAP(D[6]);
+        if (W(D[7]) < 0x100) goto end;
+        SETW(D[7], W(D[7]) - 0x100);
+        SETB(D[7], ((B(D[7]) - 1) & 0x1F) * 2);
+        for (bool first = true;; first = false) {     /* columns */
+            if (!first && !flip_h) D[5] += D[4];
+            if (down ? S16(W(D[6])) <= S16(ng_r16(A[4])) : S16(W(D[6]) - ng_r16(A[4] + 2)) >= 0) goto end;
+            if (flip_h) D[5] -= D[4];
+            D[2] = (uint32_t)(S32(D[5]) >> 1);
+            SETW(D[2], W(D[2]) + 0x200);
+            bool write = false;
+            if (W(D[2]) < 0x5000) {                   /* on screen */
+                if (down) SETW(D[6], W(D[6]) - 1);
+                D[2] = 0x8201;
+                D[0] = D[6];
+                SETW(D[0], W(D[0]) + 0x8201);
+                SWAP(D[0]);
+                vram32(D[0]);                         /* SCB3: Y and height */
+                if (ngl_port_render) {                /* the same column for the host renderer */
+                    uint16_t t[32]; int nt = B(D[7]) / 2 + 1;
+                    for (int k = 0; k < nt && k < 32; k++) t[k] = ng_r16(A[3] + 2 * (uint32_t)k);
+                    pr_column(W(D[6]) + 1, W(D[5]), (uint16_t)(D[6] >> 16), W(D[1]), t, nt, flip_v);
+                }
+                write = down ? S16(W(D[6]) - ng_r16(A[4] + 4)) < 0 : S16(W(D[6]) - ng_r16(A[4] + 6)) >= 0;
+                if (write) { PORT_UNTESTED("mslugx y_pass: column the tile pass has not prepared"); column_write(flip_v); }
+                if (!down) SETW(D[6], W(D[6]) + 1);
+            }
+            if (!write) {                             /* skip the column's tiles */
+                D[2] = 2;
+                SETB(D[2], B(D[2]) + B(D[7]));
+                A[3] += SX16(W(D[2]));
+            }
+            if (W(D[7]) < 0x100) { SETW(D[7], W(D[7]) - 0x100); break; }
+            SETW(D[7], W(D[7]) - 0x100);
+        }
+        bool last = D[7] < 0x1000000;
+        D[7] -= 0x1000000;                            /* the strip counter is the top byte */
+        if (last) break;
+    }
+end:
+    ng_w16(A[4] + (down ? 6 : 4), W(D[6]));
+    rts();
+}
+static void y_pass_up(void)     { y_pass(false, false, false); }
+static void y_pass_up_h(void)   { y_pass(false, true,  false); }
+static void y_pass_up_v(void)   { y_pass(false, false, true); }
+static void y_pass_up_hv(void)  { y_pass(false, true,  true); }
+static void y_pass_dn(void)     { y_pass(true,  false, false); }
+static void y_pass_dn_h(void)   { y_pass(true,  true,  false); }
+static void y_pass_dn_v(void)   { y_pass(true,  false, true); }
+static void y_pass_dn_hv(void)  { y_pass(true,  true,  true); }
+/* $11E60: the Y pass of a frame, called in the vertical blank. When a new frame is ready ($1946(A5) differs
+ * from $1947(A5)) it walks that frame's draw list through the Y pass table and hides the sprites that are left;
+ * still the original code from its second instruction on. For the host renderer the columns the Y pass shows
+ * are the frame's draw list. */
+static void y_pass_frame(void)
+{
+    A[5] = 0x108000;
+    bool fresh = ngl_port_render && V8(0x1946) != V8(0x1947);
+    if (fresh) pr_begin();
+    port_tail(0x11E66);
+    if (fresh) pr_end();
+}
+static void render_frame_start(void) { pr_frame_start(); }
+
 /* the callers load everything again for the next piece: the scratch registers are not compared */
 #define TILE_PASS_IGN (0xFF | PORT_IGN_A(3) | PORT_IGN_FLAGS)
 
@@ -984,6 +1092,24 @@ static const PortRoutine routines[] = {
     { 0x00A0CA, tile_pass_dn_h,  "tile_pass_dn_h (table)",  TILE_PASS_IGN },
     { 0x00A0CE, tile_pass_dn_v,  "tile_pass_dn_v (table)",  TILE_PASS_IGN },
     { 0x00A0D2, tile_pass_dn_hv, "tile_pass_dn_hv (table)", TILE_PASS_IGN },
+    /* Y pass: the entries of the jump tables at $A0A6 and $A0E6, and the routines themselves */
+    { 0x00A0A6, y_pass_up,    "y_pass_up (table)",    TILE_PASS_IGN },
+    { 0x00A0AA, y_pass_up_h,  "y_pass_up_h (table)",  TILE_PASS_IGN },
+    { 0x00A0AE, y_pass_up_v,  "y_pass_up_v (table)",  TILE_PASS_IGN },
+    { 0x00A0B2, y_pass_up_hv, "y_pass_up_hv (table)", TILE_PASS_IGN },
+    { 0x00A0E6, y_pass_dn,    "y_pass_dn (table)",    TILE_PASS_IGN },
+    { 0x00A0EA, y_pass_dn_h,  "y_pass_dn_h (table)",  TILE_PASS_IGN },
+    { 0x00A0EE, y_pass_dn_v,  "y_pass_dn_v (table)",  TILE_PASS_IGN },
+    { 0x00A0F2, y_pass_dn_hv, "y_pass_dn_hv (table)", TILE_PASS_IGN },
+    { 0x00B8F6, y_pass_up,    "y_pass_up",    TILE_PASS_IGN },
+    { 0x00BBAC, y_pass_up_h,  "y_pass_up_h",  TILE_PASS_IGN },
+    { 0x00BE64, y_pass_up_v,  "y_pass_up_v",  TILE_PASS_IGN },
+    { 0x00C128, y_pass_up_hv, "y_pass_up_hv", TILE_PASS_IGN },
+    { 0x00EA4E, y_pass_dn,    "y_pass_dn",    TILE_PASS_IGN },
+    { 0x00ED00, y_pass_dn_h,  "y_pass_dn_h",  TILE_PASS_IGN },
+    { 0x00EFB4, y_pass_dn_v,  "y_pass_dn_v",  TILE_PASS_IGN },
+    { 0x00F274, y_pass_dn_hv, "y_pass_dn_hv", TILE_PASS_IGN },
+    { 0x011E60, y_pass_frame, "y_pass_frame", PORT_IGN_STACK },
 };
 
 const PortGame port_mslugx = {
@@ -991,4 +1117,5 @@ const PortGame port_mslugx = {
     yield, (int)(sizeof yield / sizeof *yield),
     routines, (int)(sizeof routines / sizeof *routines),
     0x10008A, 2,                              /* -$7F76(A5), written at $3A42 */
+    render_frame_start,
 };

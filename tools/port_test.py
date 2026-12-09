@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Regression runs for the port work (experimental; src/port.c): port_test.py <set.zip> <game.so> [--frames N]
+"""Regression runs for the port work (experimental; src/port.c):
+  port_test.py <set.zip> <game.so> [--frames N] [--state slot.state] [--mvs]
 
 Runs the game headless with the same scripted input several times and checks:
   1. translated = interpreter      the per-frame RAM/VRAM hashes of both runs are identical
   2. --port-check                  every call of every native routine matches the original code
   3. --untimed, --untimed --port   no logic tick takes longer than the game's own rate
+  4. --port-render-limit           (games with a host renderer) same game state, same picture as the video chip
 The launcher is taken from NGL_BIN_DIR or build/. Output files go to a temporary folder.
 """
 import argparse, collections, os, subprocess, sys, tempfile
@@ -17,21 +19,28 @@ GAMES = {
     'mslug3': dict(press=['700:s', '900:s', '1000:a', '1100:s', '1200:a', '1400:a', '1600:a'], autoplay=1800,
                    tick_byte='10541b', tick_normal=2),
     'mslugx': dict(press=['700:s', '900:s', '1000:a', '1100:s', '1200:a', '1400:a', '1600:a'], autoplay=1800,
-                   tick_byte='10008a', tick_normal=2, opts=['--aes']),
+                   tick_byte='10008a', tick_normal=2, opts=['--aes'], render=True),
 }
 
 ap = argparse.ArgumentParser()
 ap.add_argument('set'); ap.add_argument('lib'); ap.add_argument('--frames', type=int, default=14000)
+ap.add_argument('--state', help='start every run from this save state (the auto player takes over at once)')
+ap.add_argument('--mvs', action='store_true', help='arcade mode (a state of the arcade mode needs it)')
 a = ap.parse_args()
 name = os.path.splitext(os.path.basename(a.set))[0]
 if name not in GAMES: sys.exit('no test data for ' + name)
-g = GAMES[name]
+g = dict(GAMES[name])
+if a.state:
+    g['press'] = []; g['autoplay'] = 0
+    g['opts'] = [o for o in g.get('opts', []) if o != '--aes']
+if a.mvs: g['opts'] = [o for o in g.get('opts', []) if o != '--aes'] + ['--mvs']
 tmp = tempfile.mkdtemp(prefix='ngl-port-test-')
 
 def run(tag, *opts):
     cmd = [BIN, a.set, '--no-card', '--headless', str(a.frames)] + g.get('opts', [])
     for p in g['press']: cmd += ['--press', p]
     env = dict(os.environ, NGL_AUTOPLAY=str(g['autoplay']), NGL_HASHLOG=os.path.join(tmp, tag + '.hash'),
+               NGL_PICLOG=os.path.join(tmp, tag + '.pic'), **({'NGL_STATE_LOAD': a.state} if a.state else {}),
                NGL_WATCH='%s:%s' % (g['tick_byte'], os.path.join(tmp, tag + '.tick')))
     r = subprocess.run(cmd + list(opts), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     return r.stdout
@@ -47,9 +56,12 @@ def result(good, text):
     print(('PASS  ' if good else 'FAIL  ') + text)
 
 run('rec', '--recomp', a.lib)
-run('int', '--interpreter')
-same = open(os.path.join(tmp, 'rec.hash')).read() == open(os.path.join(tmp, 'int.hash')).read()
-result(same, 'translated and interpreter runs are identical over %d frames' % a.frames)
+if a.state:   # a state saved with translated code does not load in the interpreter (crash in the launcher, also 0.16)
+    print('      translated = interpreter: not checked from a save state')
+else:
+    run('int', '--interpreter')
+    same = open(os.path.join(tmp, 'rec.hash')).read() == open(os.path.join(tmp, 'int.hash')).read()
+    result(same, 'translated and interpreter runs are identical over %d frames' % a.frames)
 s, m = slowed('rec')
 print('      timed: %.2f %% of the frames in slowed ticks, longest tick %d vblanks' % (s, m))
 
@@ -62,13 +74,21 @@ for l in rows:
 if rows: result(mism == 0, '--port-check: %d native routine(s), %d calls, %d mismatches, %d unchecked' % (len(rows), calls, mism, unch))
 else: print('      --port-check: no native routines for this game yet')
 for l in out.splitlines():
-    if 'MISMATCH' in l or l.startswith('   '): print('      ' + l)
+    if 'MISMATCH' in l or l.startswith('   ') or 'first use' in l or 'did not return' in l or 'state:' in l: print('      ' + l)
 
 for tag, opts in (('unt', ['--untimed']), ('unp', ['--untimed', '--port'])):
     out = run(tag, '--recomp', a.lib, *opts)
     s, m = slowed(tag)
     result(s < 0.1, '%s: %.2f %% of the frames in slowed ticks, longest tick %d vblanks' % (' '.join(opts), s, m))
     for l in out.splitlines():
-        if l.startswith('untimed:'): print('      ' + l)
+        if l.startswith('untimed:') or 'first use' in l or 'state:' in l: print('      ' + l)
+if g.get('render'):
+    # host renderer: same game state, and (with the chip's sprite limit) the same picture as the video chip
+    run('rnd', '--recomp', a.lib, '--untimed', '--port-render-limit')
+    pa = open(os.path.join(tmp, 'unp.pic')).read().split('\n'); pb = open(os.path.join(tmp, 'rnd.pic')).read().split('\n')
+    diff = sum(1 for x, y in zip(pa, pb) if x != y)
+    same = open(os.path.join(tmp, 'unp.hash')).read() == open(os.path.join(tmp, 'rnd.hash')).read()
+    result(same, '--port-render-limit: game state identical to --untimed --port')
+    result(diff * 200 < len(pa), '--port-render-limit: picture differs from the video chip in %d of %d frames' % (diff, len(pa) - 1))
 print('files in ' + tmp)
 sys.exit(0 if ok else 1)

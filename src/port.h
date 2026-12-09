@@ -27,6 +27,7 @@ typedef struct {
     const uint32_t *yield; int nyield;        /* instruction addresses of the loops that wait for the next frame */
     const PortRoutine *routines; int nroutines;
     uint32_t tick_addr; int tick_normal;      /* RAM byte with the vblanks of the last logic tick, its normal value */
+    void (*frame_start)(void);                /* host renderer: before every emulated frame (may be NULL) */
 } PortGame;
 
 extern int ngl_untimed;      /* --untimed: the 68000 is not limited by its clock between two waits */
@@ -55,6 +56,16 @@ bool recomp_io_touched(void);
 int recomp_io_writes(const void **log, size_t *bytes);
 extern int ngl_port_bank_through;            /* verifying: writes to the cartridge's bank register are carried out */
 uint32_t recomp_peek32(uint32_t a);
+
+/* port_render.c: host renderer for a game's objects */
+extern int ngl_port_render;        /* --port-render: the host draws the objects of the game's draw list */
+extern int ngl_port_render_limit;  /* --port-render-limit: with the video chip's limit of 96 sprites per line */
+void pr_begin(void);
+void pr_column(int spr, uint16_t x_word, uint16_t scb3, uint16_t attr, const uint16_t *tiles, int n, bool flip_v);
+void pr_end(void);
+void pr_frame_start(void);
+void pr_stats(void);
+void port_frame_start(void);       /* main.c: before every emulated frame */
 
 extern const PortGame port_mslug3, port_mslugx;
 #endif

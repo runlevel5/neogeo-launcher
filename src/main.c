@@ -386,6 +386,7 @@ static void run_line_68k(int line)
 /* ---------- one frame ---------------------------------------------------- */
 static void run_frame(void)
 {
+    port_frame_start();
     for (int line = 0; line < LINES_PER_FRAME; line++) {
         ng->vpos = line;
         if (line == VBLANK_LINE) {
@@ -597,6 +598,8 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--untimed")) ngl_untimed = 1;                    /* experimental, see port.c */
         else if (!strcmp(argv[i], "--port")) ngl_port = 1;
         else if (!strcmp(argv[i], "--port-check")) ngl_port = ngl_port_check = 1;
+        else if (!strcmp(argv[i], "--port-render")) ngl_port = ngl_port_render = 1;
+        else if (!strcmp(argv[i], "--port-render-limit")) ngl_port = ngl_port_render = ngl_port_render_limit = 1;
         else if (!strcmp(argv[i], "--learn") && i + 1 < argc) learn_dir = argv[++i];
         else if (!strcmp(argv[i], "--print-id")) print_id = true;
         else if (!strcmp(argv[i], "--print-wait")) print_wait = true;
@@ -845,7 +848,7 @@ int main(int argc, char **argv)
                     ng->in_p1 |= presses[k].p1; ng->in_status |= presses[k].st; ngl_in_coin |= presses[k].coin;
                 }
             {   /* test: NGL_AUTOPLAY=frame - from that frame on walk right, fire (A) in bursts, jump (B) and throw
-                   a grenade (C) now and then; no START (it pauses the game in home mode) */
+                   a grenade (C) now and then; no START in home mode (it pauses the game) */
                 static long ap = -2;
                 if (ap == -2) { const char *e = getenv("NGL_AUTOPLAY"); ap = e ? atol(e) : -1; }
                 if (ap >= 0 && (long)ng->frame >= ap) {
@@ -854,6 +857,10 @@ int main(int argc, char **argv)
                     if (t % 8 < 4) ng->in_p1 |= IN_A;
                     if (t % 90 < 6) ng->in_p1 |= IN_B;
                     if (t % 150 < 6) ng->in_p1 |= IN_C;
+                    if (ngl_mvs) {                    /* arcade mode: a coin and START now and then, to continue */
+                        if (t % 400 < 6) ngl_in_coin |= 1;
+                        if (t % 400 >= 20 && t % 400 < 26) ng->in_status |= ST_P1START;
+                    }
                 }
             }
             {   /* Test: NGL_POKE=addr@frame writes the existing value back through the CPU write path (checks
@@ -881,6 +888,11 @@ int main(int argc, char **argv)
                     if (c) { wa = strtoul(e, NULL, 16) & 0x1FFFFF; wl = fopen(c + 1, "w"); }
                 }
                 if (wl) fprintf(wl, "%llu %u\n", (unsigned long long)ng->frame, ng->ram[wa]);
+            }
+            {   /* diagnostics: NGL_PICLOG=file writes one hash of the picture per frame */
+                static FILE *pl; static int pl_init;
+                if (!pl_init) { pl_init = 1; const char *e = getenv("NGL_PICLOG"); if (e) pl = fopen(e, "w"); }
+                if (pl) fprintf(pl, "%llu %08x\n", (unsigned long long)ng->frame, recomp_hash((const uint8_t *)framebuf, sizeof framebuf));
             }
             {   /* diagnostics: NGL_HASHLOG=file writes one RAM/VRAM hash per frame */
                 static FILE *hl; static int hl_init;

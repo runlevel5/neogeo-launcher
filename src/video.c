@@ -111,6 +111,43 @@ uint16_t video_lspc_read(uint32_t a)
     return 0xFFFF;
 }
 
+/* diagnostics (interpreter): NGL_VRAMPROF=file@from-to counts the video RAM writes of the frames from..to-1 by
+   the address of the writing instruction and by what is written (sprite number for SCB1-4, "fix" for the text
+   layer), and writes "pc kind first-last count" lines when frame `to` is reached: who draws which sprites. */
+static void vram_prof(uint16_t a)
+{
+    static int on = -1; static long from, to; static char path[512];
+    enum { MAXPC = 4096 };
+    static struct { uint32_t pc; uint8_t kind; uint16_t lo, hi; uint32_t n; } *t; static int nt;
+    if (on < 0) {
+        const char *e = getenv("NGL_VRAMPROF"), *at = e ? strrchr(e, '@') : NULL;
+        on = at && sscanf(at + 1, "%ld-%ld", &from, &to) == 2;
+        if (on) { snprintf(path, sizeof path, "%.*s", (int)(at - e), e); t = calloc(MAXPC, sizeof *t); }
+    }
+    if (on != 1) return;
+    long f = (long)ng->frame;
+    if (f >= to) {
+        static const char *kn[] = { "tiles", "fix", "zoom", "y", "x", "other" };
+        FILE *o = fopen(path, "w");
+        for (int i = 0; o && i < nt; i++) fprintf(o, "%06x %s %u-%u %u\n", t[i].pc, kn[t[i].kind], t[i].lo, t[i].hi, t[i].n);
+        if (o) fclose(o);
+        on = 2;
+        return;
+    }
+    if (f < from) return;
+    uint32_t pc = m68k_get_reg(NULL, M68K_REG_PPC) & 0xFFFFFF;
+    uint8_t kind = a < 0x7000 ? 0 : a < 0x8000 ? 1 : a < 0x8200 ? 2 : a < 0x8400 ? 3 : a < 0x8600 ? 4 : 5;
+    uint16_t spr = kind == 0 ? a >> 6 : kind == 1 || kind == 5 ? 0 : a & 0x1FF;
+    for (int i = 0; i < nt; i++)
+        if (t[i].pc == pc && t[i].kind == kind) {
+            if (spr < t[i].lo) t[i].lo = spr;
+            if (spr > t[i].hi) t[i].hi = spr;
+            t[i].n++;
+            return;
+        }
+    if (nt < MAXPC) { t[nt].pc = pc; t[nt].kind = kind; t[nt].lo = t[nt].hi = spr; t[nt++].n = 1; }
+}
+
 void video_lspc_write(uint32_t a, uint16_t v)
 {
     /* a long write (move.l) reaches the LSPC as two words; both come with the end of the instruction, but the
@@ -129,6 +166,7 @@ void video_lspc_write(uint32_t a, uint16_t v)
     case 0x2:
         if (ng->vram_addr == watch_vram)
             port_log("VRAM[%04x]=%04x PC=%06x frame %llu line %d\n", ng->vram_addr, v, m68k_get_reg(NULL, M68K_REG_PPC), (unsigned long long)ng->frame, ng->vpos);
+        vram_prof(ng->vram_addr);
         last_wlog = vram_log(ng->vram_addr, pos);
         ng->vram[ng->vram_addr] = v;
         ng->vram_addr = (uint16_t)((ng->vram_addr & 0x8000) | ((ng->vram_addr + ng->vram_mod) & 0x7FFF));
@@ -314,12 +352,37 @@ static inline uint16_t vram_at(uint16_t a, int px)
     return v;
 }
 
+/* ---------- sprites drawn by the host (port.h: --port-render) ----------
+ * A game port can take over sprites (video_host_spr[n] set): the parse skips them, and video_host_line draws
+ * its own objects into the line's palette indexes after the sprites and before the text layer. nchip = sprites
+ * of the video chip on that line (it shows 96 per line at most). */
+uint8_t video_host_spr[512];
+void (*video_host_line)(int vpos, uint16_t *pix, uint16_t *own, int nchip);   /* own[x] = number of the chip's sprite there */
+static int act_count[4];
+static uint16_t sprown[2][512];
+/* tile data (16 x 16, 128 bytes) for a tile number word and its attribute word, NULL if there is none */
+const uint8_t *video_sprite_tile(uint16_t lo, uint16_t attr)
+{
+    uint32_t tile = lo | (uint32_t)(attr & 0xF0) << 12;
+    if (!(ng->lspc_mode & 0x08)) {
+        if (attr & 0x08) tile = (tile & ~7u) | (ng->anim_counter & 7);
+        else if (attr & 0x04) tile = (tile & ~3u) | (ng->anim_counter & 3);
+    }
+    if (ng->sys != SYS_AES) return &ng->spr[(tile & 0x7FFF) * 128];
+    uint32_t tiles = ng->crom_size / 128, mask = 1;
+    while (mask < tiles) mask <<= 1;
+    if (tile >= tiles) { tile &= mask - 1; if (tile >= tiles) return NULL; }
+    return &ng->crom[tile * 128];
+}
+int video_sprite_pixel(const uint8_t *tile, int x, int y) { return spr_pixel(tile, x, y); }
+
 /* parse for line vpos (runs at the end of line vpos-2) */
 static void parse_line(int vpos)
 {
     uint16_t *list = act_list[vpos & 3];
     int nact = 0, y = 0, rows = 0, t5 = 5;          /* t5: time in 1/5 pixel */
     for (int n = 1; n < MAX_SPRITES && nact < MAX_PER_LINE; n++) {
+        if (video_host_line && video_host_spr[n]) continue;   /* drawn by the host */
         uint16_t scb3 = vram_at((uint16_t)(0x8200 + n), t5 / 5);
         if (!(scb3 & 0x40)) { y = 0x200 - (scb3 >> 7); rows = scb3 & 0x3F; }
         bool on = false;
@@ -331,6 +394,7 @@ static void parse_line(int vpos)
         t5 += on ? 8 : 4;
     }
     list[nact] = 0;
+    act_count[vpos & 3] = nact;
 }
 
 /* render the list of line vpos into the line buffer (runs at the end of line vpos-1) */
@@ -339,6 +403,8 @@ static void render_sprites(int vpos)
     uint16_t *line = sprbuf[vpos & 1];
     memset(line, 0, sizeof sprbuf[0]);
     const uint16_t *list = act_list[vpos & 3];
+    uint16_t *own = sprown[vpos & 1];
+    if (video_host_line) memset(own, 0, sizeof sprown[0]);
 
     if (!ng->spr_disable) {
         const uint16_t *vram = ng->vram;
@@ -408,7 +474,7 @@ static void render_sprites(int vpos)
                 if (!hzoom_mask[zoom_x][i]) continue;
                 int c = spr_pixel(td, sx, pix_row);
                 int px = ox & 0x1FF;
-                if (c) line[px] = (uint16_t)(pbase | c) | 0x8000;
+                if (c) { line[px] = (uint16_t)(pbase | c) | 0x8000; own[px] = (uint16_t)n; }
                 ox++;
             }
         }
@@ -436,6 +502,7 @@ void video_render_line(int vpos, uint32_t *fb)
     static uint16_t pix[SCREEN_W];
     const uint16_t *line = sprbuf[vpos & 1];
     for (int i = 0; i < SCREEN_W; i++) pix[i] = line[i] ? (line[i] & 0xFFF) : 0xFFF;
+    if (video_host_line && !ng->spr_disable) video_host_line(vpos, pix, sprown[vpos & 1], act_count[vpos & 3]);
 
     if (!ng->fix_disable) {
         int row = (vpos >> 3) & 31, py = vpos & 7;

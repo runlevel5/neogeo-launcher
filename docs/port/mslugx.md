@@ -133,13 +133,15 @@ routines each:
 |---|---|---|---|
 | `$00A086` | tile pass: tiles, attributes, X, full zoom | filled upwards | native (`tile_pass`), scaled variant original |
 | `$00A0C6` | tile pass | filled downwards | native, scaled variant original |
-| `$00A0A6` | Y pass: Y position and height, called from `$011E60` in the vertical blank | upwards | original |
-| `$00A0E6` | Y pass | downwards | original |
+| `$00A0A6` | Y pass: Y position and height, called from `$011E60` in the vertical blank | upwards | native (`y_pass`), scaled variant original |
+| `$00A0E6` | Y pass | downwards | native, scaled variant original |
 
 The five routines of a table are: plain, mirrored horizontally, mirrored vertically, both, scaled. Frames
 alternate between the two sprite areas, so a frame's sprites are prepared while the previous frame is still
-shown, and the Y pass switches over in the vertical blank. The eight unscaled tile pass routines are one
-native routine with three switches; 116,289 calls checked, with the sequence of video RAM writes compared.
+shown, and the Y pass switches over in the vertical blank. The eight unscaled routines of each pass are one
+native routine with three switches; 116,289 calls of the tile pass and 116,227 of the Y pass checked, with the
+sequence of video RAM writes compared. The Y pass also writes a column itself when the tile pass has not
+prepared its sprite; the test run never needed that (marked `PORT_UNTESTED`).
 
 Piece (12 bytes): `$00` x, `$02` y, `$04` scale (`$FFFF` = none), `$06` attributes and flip bits (bit 2 selects
 the second allocator), `$08` shape. Shape address: bank number in bits 20-27; the routines switch the bank at
@@ -148,12 +150,56 @@ of strips), per strip x offset, y offset and a word with the numbers of columns 
 the tile numbers. One column is one hardware sprite of up to 16 tiles; columns off screen are skipped.
 Allocator (`$3954(A5)` and `$395C(A5)`): `$00` start, `$02` end, `$04` next sprite upwards, `$06` downwards.
 
-By the profile the native routines are now about 37 % of the work in the whole run and 49 % in the heaviest
+By the profile the native routines are now about 43 % of the work in the whole run and 55 % in the heaviest
 stretch.
 
-Still to do for a host renderer (stage 5): the Y pass (about 6 % of the work), the scaled variants, the
-routines that hide unused sprites (`$0103A6`, `$010BC8`), and the background, which does not go through the
-draw list (*guess*: `$00698C`, 7 %).
+### Who draws what
+
+Video RAM writes by the code that makes them, frames 1,900-3,400 of the test run (start of mission 1, about 295
+writes per tick), measured with `NGL_VRAMPROF`:
+
+| Sprites | Drawn by | What |
+|---|---|---|
+| 1-136 | `$0C7200`-`$0C79FF` (routine `$0C75EE` and its neighbours) | background: X and Y of its sprites every tick, tiles only when new columns scroll in |
+| 137-195 | tile pass and Y pass, upwards | objects of every second frame |
+| 325-380 | tile pass and Y pass, downwards | objects of the other frames |
+| unused of both areas | `$0103A6`, `$010BC8` (Y writes) | hidden |
+| text layer | `$03CF9A` | score, time, credits |
+
+Nothing else was written there. The background has the lowest sprite numbers, so every object is in front of
+every background sprite: a host renderer can draw the objects from the draw list on top of the background
+that the video chip still draws, with the text layer above both. Whether later scenes put anything between
+the two areas (sprites 196-324, the second allocator at `$395C(A5)`) is not known yet.
+
+`$00698C` is not the background but the palette manager: 256 palette slots (16 bytes each at `-$1716(A5)`,
+their colours in buffers of 32 bytes at `-$706(A5)`); a slot with bit 7 of `$0F` set is loaded from the bank ROM
+(`$200000` + number * 32), through a fade (`$5978`, `$59FE`) or a blend of two palettes (`$5EA0`, `$62AE`).
+Nearly all of its 7 % is the loop over the 256 slots.
+
+`$011CFE` drives the tile pass once per tick: it sorts the draw list (`$0113EA`, 6 %) and calls the table for
+every piece. `$011E60` does the same for the Y pass in the vertical blank.
+
+### Host renderer (`--port-render`)
+
+`src/port_render.c` draws the objects on the host. The native Y pass hands every column it shows to the
+renderer (sprite number, X, Y and height, attributes, tile numbers from the shape); `$011E60` as
+`y_pass_frame` marks the start and end of a frame's list. The video chip emulation leaves out the sprites of
+the list and tells, per pixel, which of its own sprites is there; the renderer draws the columns in between,
+ordered by sprite number, under the text layer.
+
+A sprite is only taken over while the video RAM holds exactly what the list says. Otherwise the chip keeps
+it: scaled pieces (still original code), sprites hidden since, and the first frames of a scene before the tile
+pass has written the tiles (0.14 columns per frame in the test run).
+
+The chip shows at most 96 sprites per line; the renderer shows all (`--port-render`) or applies the same limit
+for comparison (`--port-render-limit`). Test run, untimed: 39 object columns per frame, up to 107 sprites on a
+line, 1,108 lines in 80 frames above the limit. With the limit the picture is the chip's in all but 22 of
+14,000 frames (single frames: one scene change, otherwise a few pixels of sparks at the top edge, not looked
+into); the game state is the same in every frame. Without the untimed mode more single frames differ (131),
+where a late Y pass changes sprites while the picture is being drawn.
+
+Still to do (stage 5): the scaled variants; the two loops that walk the draw list; the routines that hide
+unused sprites; the background, which is still the chip's.
 
 Object layout seen so far (16.16 fixed point): `$00/$04` own position, `$10` parent object, `$14/$18` world
 position, `$1C/$20` world position of the previous frame, `$24` frame stamp, `$25` carry flags, `$2E` shape
@@ -169,6 +215,7 @@ ground class), `$401C`-`$4022` limits, `$69CC` vertical offset.
 
 ## Open points
 
-- Next candidates by work: `$00698C` (7 %) and `$0113EA` (6 %), both large; the other animation commands.
+- Next candidates by work: `$00698C` (palette manager, 7 %) and `$0113EA` (draw list sort, 6 %); the other
+  animation commands; the background (`$0C75EE`).
 - The main wait loop stirs the random number, so untimed mode draws other random numbers than the hardware.
 - The test run only covers the start of mission 1 and the attract demos.

@@ -76,4 +76,5 @@ const PortGame port_mslug3 = {
     yield, (int)(sizeof yield / sizeof *yield),
     routines, (int)(sizeof routines / sizeof *routines),
     0x10541B, 2,                              /* -$2BE5(A5), written at $5CFA */
+    0,
 };

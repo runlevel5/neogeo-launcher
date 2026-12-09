@@ -209,8 +209,14 @@ int port_tick_vblanks(int *normal)
     return ng->ram[game->tick_addr & 0x1FFFFF];
 }
 
+void port_frame_start(void)
+{
+    if (ngl_port_render && ngl_port && game && game->frame_start) game->frame_start();
+}
+
 void port_stats(void)
 {
+    pr_stats();
     if (!game || !ngl_port) return;
     for (int i = 0; i < game->nroutines; i++) {
         const PortRoutine *r = &game->routines[i];
