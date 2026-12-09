@@ -211,11 +211,27 @@ static uint64_t vf_blocks, vf_skipped, vf_mismatch, vf_cycdiff;
 static uint32_t cd_pc[64]; static uint64_t cd_n[64]; static int cd_d[64];
 static uint64_t vf_iocycdiff; static uint32_t io_pc[64]; static uint64_t io_n[64]; static int io_d[64], io_len[64];
 
+int ngl_port_bank_through;
+/* writes outside the RAM while verifying (they are not carried out): kept in order for the port checker */
+#define IOW_MAX 4096
+static struct { uint32_t a, v; int size; } iow[IOW_MAX];
+static int niow; static bool iow_over;
 void ngl_verify_io(void) { io_touched = true; }
 void ngl_verify_write(uint32_t a, int size, uint32_t v)
 {
     a &= 0xFFFFFF;
-    if (a >= 0x200000) { io_touched = true; return; }
+    if (a >= 0x200000) {
+        io_touched = true;
+        if (niow < IOW_MAX) { iow[niow].a = a; iow[niow].v = v; iow[niow++].size = size; } else iow_over = true;
+        /* port checker: the bank register is switched all the same - games read the new bank at once (Metal
+           Slug X waits until its last byte shows the bank number); port.c puts the bank back */
+        if (ngl_port_bank_through && ngl_cart && a >= 0x2FFFF0 && a < 0x300000) {
+            ngl_verify = 0;
+            if (size == 1) bus_write8(a, (uint8_t)v); else bus_write16(a, (uint16_t)v);
+            ngl_verify = 1;
+        }
+        return;
+    }
     if (nwlog[wl_side] < 4096) {
         uint32_t old = size == 1 ? ngl_ram[a] : (uint32_t)(ngl_ram[a] << 8 | ngl_ram[a + 1]);
         wlog[wl_side][nwlog[wl_side]++] = (WLog){ a, size, v, old };
@@ -724,8 +740,15 @@ void recomp_run_free(int cyc)
 }
 
 bool recomp_cpu_stopped(void) { return CPU.stopped != 0; }
-void recomp_io_reset(void) { io_touched = false; nwlog[0] = nwlog[1] = 0; }
+void recomp_io_reset(void) { io_touched = false; nwlog[0] = nwlog[1] = 0; niow = 0; iow_over = false; }
 bool recomp_io_touched(void) { return io_touched; }
+/* the writes outside the RAM since recomp_io_reset: their number (-1: more than the log holds) and the log */
+int recomp_io_writes(const void **log, size_t *bytes)
+{
+    if (log) *log = iow;
+    if (bytes) *bytes = (size_t)niow * sizeof iow[0];
+    return iow_over ? -1 : niow;
+}
 uint32_t recomp_peek32(uint32_t a)
 {
     a = ngl_mirror(a & 0xFFFFFE);

@@ -10,8 +10,9 @@
  *               original code. Registers, flags and work RAM are compared; the original's result is kept, so a
  *               wrong native routine cannot derail a check run. (It still differs slightly from a run without
  *               --port: a checked call is not interrupted, so interrupts can arrive a few instructions later.)
- *               Calls that touch I/O cannot be repeated and are counted as unchecked (the native routine's
- *               result is kept).
+ *               Writes outside the RAM (video, sound, bank switch) are held back during both runs and compared
+ *               as a sequence; the original then runs once more to carry them out. A call that cannot be
+ *               compared (the original does not return, too many writes) is counted as unchecked.
  *
  * Native routines only run with a translated game (not in the interpreter). */
 #include "port.h"
@@ -125,30 +126,39 @@ bool port_dispatch(uint32_t pc)
     st->calls++;
     if (!ngl_port_check || depth) { r->fn(); return true; }
 
-    /* check: native first, then the original from the same state */
+    /* check: native first, then the original from the same state. While verifying, writes outside the RAM are
+       not carried out but logged; reads are (a cartridge's bank ROM is read all the time, and the hardware
+       registers give both runs the same values). */
     depth++;
     ng_cpu_t s0 = CPU; uint32_t hi0 = ng_pc_hi; int64_t c0 = ng_cycles; uint64_t i0 = ng_icount;
+    uint32_t bank0 = ng->prom_bank, base0 = ng->prom_bank_base;   /* the bank register is switched while verifying */
+#define BANK_BACK() do { if (ng->prom_bank_base != base0) { ng->prom_bank = bank0; cart_set_bank_base(base0); } } while (0)
     memcpy(ram0, ngl_ram + WRAM, WRAM_SIZE);
-    ngl_verify = 1; recomp_io_reset();
+    ngl_verify = 1; ngl_port_bank_through = 1; recomp_io_reset();
     r->fn();
-    bool io = recomp_io_touched();
+    const void *log; size_t bytes;
+    int nw = recomp_io_writes(&log, &bytes);
+    static uint8_t iolog_n[4096 * 16]; size_t bytes_n = bytes;
+    if (nw > 0) memcpy(iolog_n, log, bytes);
     ng_cpu_t sn = CPU;
     memcpy(ramn, ngl_ram + WRAM, WRAM_SIZE);
 
     memcpy(ngl_ram + WRAM, ram0, WRAM_SIZE);
     CPU = s0; ng_pc_hi = hi0; ng_cycles = c0; ng_icount = i0;
-    bool ok = false;
-    if (!io) {
+    BANK_BACK();
+    bool ok = false; int nw2 = -1;
+    if (nw >= 0) {
         recomp_io_reset();
         in_reference = true;
         ok = recomp_run_until_return(false);
         in_reference = false;
-        io = recomp_io_touched();
+        nw2 = recomp_io_writes(&log, &bytes);
     }
-    ngl_verify = 0;
-    if (io || !ok) {                          /* not repeatable: run the native routine for real */
+    ngl_verify = 0; ngl_port_bank_through = 0;
+    if (nw < 0 || nw2 < 0 || !ok) {           /* cannot be compared: run the native routine for real */
         memcpy(ngl_ram + WRAM, ram0, WRAM_SIZE);
         CPU = s0; ng_pc_hi = hi0; ng_cycles = c0; ng_icount = i0;
+        BANK_BACK();
         st->unchecked++;
         depth--;
         r->fn();
@@ -170,7 +180,24 @@ bool port_dispatch(uint32_t pc)
             if (ramn[a] != ngl_ram[WRAM + a] && !((r->ignore & PORT_IGN_STACK) && WRAM + a >= sp_lo && WRAM + a < sp_hi))
                 bad = true;
     }
-    if (bad) { st->mismatch++; report(r, &sn, &CPU, sp_lo, sp_hi); }
+    bool io_bad = nw != nw2 || (nw > 0 && (bytes != bytes_n || memcmp(iolog_n, log, bytes)));
+    if (bad || io_bad) {
+        st->mismatch++;
+        report(r, &sn, &CPU, sp_lo, sp_hi);
+        if (io_bad) {
+            static int shown;
+            if (shown++ < 10) port_log("   writes outside the RAM differ (%d / %d)\n", nw, nw2);
+        }
+    }
+    if (nw2 > 0) {                            /* the writes have not happened yet: the original once more, for real */
+        memcpy(ngl_ram + WRAM, ram0, WRAM_SIZE);
+        CPU = s0; ng_pc_hi = hi0; ng_cycles = c0; ng_icount = i0;
+        BANK_BACK();
+        in_reference = true;
+        recomp_run_until_return(false);
+        in_reference = false;
+        CPU.pc &= 0xFFFFFF;
+    }
     depth--;
     return true;                              /* the original's result stays */
 }
@@ -188,7 +215,7 @@ void port_stats(void)
     for (int i = 0; i < game->nroutines; i++) {
         const PortRoutine *r = &game->routines[i];
         if (ngl_port_check)
-            port_log("port: %-24s $%06x  %llu calls, %llu checked, %llu mismatches, %llu unchecked (I/O)\n", r->name, r->addr,
+            port_log("port: %-24s $%06x  %llu calls, %llu checked, %llu mismatches, %llu unchecked\n", r->name, r->addr,
                      (unsigned long long)stat[i].calls, (unsigned long long)stat[i].checked,
                      (unsigned long long)stat[i].mismatch, (unsigned long long)stat[i].unchecked);
         else

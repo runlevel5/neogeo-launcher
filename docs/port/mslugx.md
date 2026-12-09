@@ -97,6 +97,12 @@ added; each was checked directly before that.
 | `$013968` | `move_collide` | moves an object by D2/D3 and collides with limits, ground and platforms; 44,552 calls checked |
 | `$013214` | `ground_step_h` | one horizontal step of at most 8 pixels over the ground, slopes included |
 | `$01351A` | `ground_step_v` | the same vertically |
+| `$014160` | `platform_search_begin` | box of a movement and the mask of platform slots that may touch it |
+| `$01424C` | `platform_search_next` | next platform slot of the mask whose box overlaps |
+| `$0140C4` | `platform_register` | an object enters its platform slot (finding a free slot is still original code) |
+| `$00427E` | `anim_run` | runs an object's animation script: frame timing, pieces, end; 114,618 calls checked |
+| `$004364` | `anim_piece` | script command "piece": position, flip and palette of one sprite piece |
+| `$00A03E` | `piece_queue` | puts a sprite piece into the frame's draw list |
 
 Inside `move_collide`, as plain C functions: `move_clamp` (`$0138A0`) and `move_over_ground` (`$013776`). Still
 original code, called from these routines: `$01381C`/`$014160` (start of the platform list), `$01424C` (rest of
@@ -108,8 +114,46 @@ The ground steps are checked through `move_collide` (44,552 calls). Paths in the
 reached are marked with `PORT_UNTESTED` in the source and report their first use: ground class `$38` and the
 step after it, a new cell while on a slope, a slope class without ground, a step without movement.
 
-By the profile the native routines are about 18 % of the work in the whole run and 28 % in the heaviest
+By the profile the native routines are about 28 % of the work in the whole run and 40 % in the heaviest
 stretch.
+
+Animation scripts are byte code, mostly in the bank ROM: command 2 = end of frame with its duration, 6 = sprite
+piece (7 bytes), `$2A` = end; the other ten commands (`$0A`-`$32`) are still original code and are reached
+through `port_tail`. Animation state (A0): `$00` script pointer, `$04` time left, `$06` speed. Object fields used
+by it: `$12` flip bits, `$16` palette, `$19` four alternative palettes, `$1E` priority, `$3C/$40` screen position,
+`$4D` half pixel bits, `$5F` bit 3 blinking, `$17` a counter. The draw list of a frame: pieces of 12 bytes
+stacked down from `$1004` of the buffer at `$1948(A5)` or `$294E(A5)`, sorted through the pointer list at `$400`.
+
+## Sprite drawing
+
+A frame's draw list becomes hardware sprites in two passes over its pieces, through four jump tables of five
+routines each:
+
+| Table | Pass | Sprite area | State |
+|---|---|---|---|
+| `$00A086` | tile pass: tiles, attributes, X, full zoom | filled upwards | native (`tile_pass`), scaled variant original |
+| `$00A0C6` | tile pass | filled downwards | native, scaled variant original |
+| `$00A0A6` | Y pass: Y position and height, called from `$011E60` in the vertical blank | upwards | original |
+| `$00A0E6` | Y pass | downwards | original |
+
+The five routines of a table are: plain, mirrored horizontally, mirrored vertically, both, scaled. Frames
+alternate between the two sprite areas, so a frame's sprites are prepared while the previous frame is still
+shown, and the Y pass switches over in the vertical blank. The eight unscaled tile pass routines are one
+native routine with three switches; 116,289 calls checked, with the sequence of video RAM writes compared.
+
+Piece (12 bytes): `$00` x, `$02` y, `$04` scale (`$FFFF` = none), `$06` attributes and flip bits (bit 2 selects
+the second allocator), `$08` shape. Shape address: bank number in bits 20-27; the routines switch the bank at
+`$2FFFF0` and wait until the bank's last byte shows its number. Shape: header word (flip bits to toggle, number
+of strips), per strip x offset, y offset and a word with the numbers of columns and of tiles per column, then
+the tile numbers. One column is one hardware sprite of up to 16 tiles; columns off screen are skipped.
+Allocator (`$3954(A5)` and `$395C(A5)`): `$00` start, `$02` end, `$04` next sprite upwards, `$06` downwards.
+
+By the profile the native routines are now about 37 % of the work in the whole run and 49 % in the heaviest
+stretch.
+
+Still to do for a host renderer (stage 5): the Y pass (about 6 % of the work), the scaled variants, the
+routines that hide unused sprites (`$0103A6`, `$010BC8`), and the background, which does not go through the
+draw list (*guess*: `$00698C`, 7 %).
 
 Object layout seen so far (16.16 fixed point): `$00/$04` own position, `$10` parent object, `$14/$18` world
 position, `$1C/$20` world position of the previous frame, `$24` frame stamp, `$25` carry flags, `$2E` shape
@@ -125,6 +169,6 @@ ground class), `$401C`-`$4022` limits, `$69CC` vertical offset.
 
 ## Open points
 
-- Next candidates by work: `$004364`, `$00427E`, `$00A03E`, `$0140C4`, then splitting `$00A086`.
+- Next candidates by work: `$00698C` (7 %) and `$0113EA` (6 %), both large; the other animation commands.
 - The main wait loop stirs the random number, so untimed mode draws other random numbers than the hardware.
 - The test run only covers the start of mission 1 and the attract demos.

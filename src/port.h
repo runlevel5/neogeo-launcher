@@ -4,6 +4,7 @@
 #define NGL_PORT_H
 #include <stdint.h>
 #include <stdbool.h>
+#include <stddef.h>
 
 /* A native routine: called by the dispatcher instead of the 68000 routine at addr, with the 68000 state in
  * ng_cpu (CPU.pc = addr, the return address on the stack). It works on ng_cpu and the bus (neogeorecomp/bus.h)
@@ -51,6 +52,8 @@ bool recomp_cpu_stopped(void);
 bool recomp_run_until_return(bool hooks);
 void recomp_io_reset(void);
 bool recomp_io_touched(void);
+int recomp_io_writes(const void **log, size_t *bytes);
+extern int ngl_port_bank_through;            /* verifying: writes to the cartridge's bank register are carried out */
 uint32_t recomp_peek32(uint32_t a);
 
 extern const PortGame port_mslug3, port_mslugx;
