@@ -36,24 +36,25 @@ if a.state:
 if a.mvs: g['opts'] = [o for o in g.get('opts', []) if o != '--aes'] + ['--mvs']
 tmp = tempfile.mkdtemp(prefix='ngl-port-test-')
 
+ok = True
+def result(good, text):
+    global ok
+    ok &= bool(good)
+    print(('PASS  ' if good else 'FAIL  ') + text)
+
 def run(tag, *opts):
     cmd = [BIN, a.set, '--no-card', '--headless', str(a.frames)] + g.get('opts', [])
     for p in g['press']: cmd += ['--press', p]
     env = dict(os.environ, NGL_AUTOPLAY=str(g['autoplay']), NGL_HASHLOG=os.path.join(tmp, tag + '.hash'),
                NGL_PICLOG=os.path.join(tmp, tag + '.pic'), **({'NGL_STATE_LOAD': a.state} if a.state else {}),
                NGL_WATCH='%s:%s' % (g['tick_byte'], os.path.join(tmp, tag + '.tick')))
-    r = subprocess.run(cmd + list(opts), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    r = subprocess.run(cmd + list(opts), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+    if r.returncode and tag != 'int': result(False, 'run "%s" ended with exit code %d' % (' '.join(opts), r.returncode))
     return r.stdout
 
 def slowed(tag):
     v = [int(l.split()[1]) for l in open(os.path.join(tmp, tag + '.tick'))][g['autoplay']:]
     return 100.0 * sum(1 for x in v if x > g['tick_normal']) / max(1, len(v)), max(v)
-
-ok = True
-def result(good, text):
-    global ok
-    ok &= bool(good)
-    print(('PASS  ' if good else 'FAIL  ') + text)
 
 run('rec', '--recomp', a.lib)
 if a.state:   # a state saved with translated code does not load in the interpreter (crash in the launcher, also 0.16)

@@ -1663,7 +1663,12 @@ static void bg_place(void)
  * Two tables (A4: -$1C1C(A5) and -$1A6A(A5), chosen by the sign of -$1C1E(A5)) hold up to 64 objects each:
  * $000 a long per object, $100 their count, $102 and $162 a bit per object for every 32-pixel column and row
  * its boxes touch (8 bytes = 64 objects per column/row), $1A2/$1AA the objects of the two box kinds. */
-static void bit_set(uint32_t a, unsigned bit) { ng_w8(a, ng_r8(a) | (uint8_t)(1u << (bit & 7))); }
+static void bit_set(uint32_t a, unsigned bit)       /* bset: Z = the bit was clear */
+{
+    uint8_t v = ng_r8(a), m = (uint8_t)(1u << (bit & 7));
+    CPU.z = !(v & m);
+    ng_w8(a, v | m);
+}
 /* a box D0/D1 (x, y) D2/D3 (width, height) cut to the area the tables cover; then D0/D1 = first column/row
    times 8, D2/D3 = further columns/rows. false = outside. */
 static bool hit_clip(void)
@@ -2017,6 +2022,271 @@ static void text_string(void)
     }
     rts();
 }
+/* $8512: in the vertical blank, copies the palettes the manager has loaded (first byte's bit 7 set) from the
+ * buffers at -$706(A5) to the palette RAM at $400000, if there are any (bit 7 of $1945(A5)); then selects
+ * the palette bank by $1944(A5). With $1942(A5) set it does something else: the original code. */
+static void pal_copy(void)
+{
+    ng_w8(0x300001, B(D[0]));
+    if (ng_r16(A[5] + 0x1942)) { port_tail(0x8518); return; }
+    uint8_t f = ng_r8(A[5] + 0x1945);
+    ng_w8(A[5] + 0x1945, f & 0x7F);
+    if (f & 0x80) {
+        ng_w8(0x3A000F, B(D[0]));
+        A[0] = A[5] - 0x706;
+        ng_w16(A[0], ng_r16(A[0]) & 0x8000);
+        A[1] = 0x400000;
+        D[7] = 7;
+        for (uint32_t off = 0; off < 0x2000; off += 0x20) {
+            f = ng_r8(A[0] + off);
+            ng_w8(A[0] + off, f & 0x7F);
+            if (!(f & 0x80)) continue;
+            for (int i = 0; i < 6; i++) D[i] = ng_r32(A[0] + off + 4 * i);
+            A[2] = ng_r32(A[0] + off + 24); A[3] = ng_r32(A[0] + off + 28);
+            for (int i = 0; i < 6; i++) ng_w32(A[1] + off + 4 * i, D[i]);
+            ng_w32(A[1] + off + 24, A[2]); ng_w32(A[1] + off + 28, A[3]);
+        }
+    }
+    ng_w8(0x300001, B(D[0]));
+    ng_w8(ng_r8(A[5] + 0x1944) ? 0x3A001F : 0x3A000F, B(D[0]));
+    rts();
+}
+/* $C6F9E: background layer A0: speed $08/$0C = D0/D1 (16.16) times 2 times the parallax factors $26/$28
+ * (8.8), with the fractions kept in $2A/$2B; then the layer moves (obj_advance). D0/D1 stay. */
+static uint32_t parallax(uint32_t v, uint32_t factor_at, uint32_t frac_at, uint32_t *d7)
+{
+    v += v;
+    SETW(*d7, ng_r16(factor_at));
+    int16_t k = S16(W(*d7));
+    D[6] = (D[6] & 0xFFFF0000u) | (uint16_t)(W(v) >> 1);
+    D[6] = (uint32_t)((int32_t)k * (int32_t)S16(W(D[6])));
+    unsigned sum = ng_r8(frac_at) + B(D[6]);
+    ng_w8(frac_at, (uint8_t)sum);
+    D[5] = sum > 0xFF ? 0xFFFFFFFFu : 0;
+    D[6] = (uint32_t)(S32(D[6]) >> 8) - D[5];
+    v = (uint32_t)((int32_t)k * (int32_t)S16(v >> 16));
+    return (v << 7) + D[6];
+}
+static void bg_scroll(void)
+{
+    A[7] -= 8; ng_w32(A[7], D[0]); ng_w32(A[7] + 4, D[1]);
+    D[0] = parallax(D[0], A[0] + 0x26, A[0] + 0x2A, &D[7]);
+    ng_w32(A[0] + 8, D[0]);
+    D[1] = parallax(D[1], A[0] + 0x28, A[0] + 0x2B, &D[7]);
+    ng_w32(A[0] + 12, D[1]);
+    port_call(0x1AC3C, 0xC6FEC);
+    D[0] = ng_r32(A[7]); D[1] = ng_r32(A[7] + 4); A[7] += 8;
+    rts();
+}
+/* $469C: once per tick: ages the 16 words at the pointer -$171A(A5) (a ring from -$181A(A5) to $1068E6),
+ * takes over two request bytes, swaps the two hit box tables (hit_enter, hit_query) and clears the new
+ * one, and drops the entries of the 16 slots at -$18AA(A5) whose object no longer carries the slot's number. */
+static void hit_tick(void)
+{
+    D[7] = 0;
+    A[0] = ng_r32(A[5] - 0x171A);
+    for (int i = 0; i < 16; i++, A[0] += 2) ng_w16(A[0], ng_r16(A[0]) >> 1);
+    if (A[0] >= 0x1068E6) A[0] = A[5] - 0x181A;
+    ng_w32(A[5] - 0x171A, A[0]);
+    ng_w8(A[5] - 0x181E, ng_r8(A[5] - 0x181D)); ng_w8(A[5] - 0x181D, 0);
+    ng_w8(A[5] - 0x181C, ng_r8(A[5] - 0x181B)); ng_w8(A[5] - 0x181B, 0);
+    A[4] = A[5] - 0x1C1C; A[3] = A[5] - 0x1A6A;
+    uint8_t f = ng_r8(A[5] - 0x1C1E);
+    ng_w8(A[5] - 0x1C1E, f ^ 0x80);
+    if (!(f & 0x80)) { uint32_t t = A[3]; A[3] = A[4]; A[4] = t; }
+    ng_w16(A[4] + 0x100, 0);
+    for (int i = 0; i < 7; i++) D[i] = 0;
+    for (uint32_t a = A[4] + 0x102; a < A[4] + 0x1B2; a += 2) ng_w16(a, 0);
+    A[1] = A[4] + 0x102;
+    A[4] = A[5] - 0x18AA;
+    D[7] = 0;
+    do {
+        A[0] = ng_r32(A[4]);
+        if (A[0] && ng_r8(A[0] + 0x6B) != B(D[7])) ng_w32(A[4], 0);
+        SETW(D[7], W(D[7]) + 1);
+        A[4] += 8;
+    } while (A[4] < 0x1067D6);
+    rts();
+}
+/* $13CF8: looks through the platforms at D0/D1 (relative to A0) for ground of the class D7.w.
+ *   out carry set and D0/D1/A0 = position on that platform; carry clear and D0/D1/A0 unchanged if none */
+static void platform_find_class(void)
+{
+    A[7] -= 12; ng_w32(A[7], D[0]); ng_w32(A[7] + 4, D[1]); ng_w32(A[7] + 8, A[0]);
+    ng_w16(A[5] + 0x4016, W(D[7]));
+    D[2] = 0; D[3] = 0;
+    port_call(0x1381C, 0x13D08);
+    port_call(0x1382A, 0x13D0C);
+    while (A[1]) {
+        if (A[0]) { D[0] += ng_r32(A[0] + 0x14); D[1] += ng_r32(A[0] + 0x18); }
+        D[0] -= ng_r32(A[1] + 0x14); D[1] -= ng_r32(A[1] + 0x18);
+        A[0] = A[1];
+        SWAP(D[0]); SWAP(D[1]);
+        port_call(0x12938, 0x13D36);
+        SWAP(D[1]); SWAP(D[0]); SWAP(D[7]);
+        if (W(D[7]) == ng_r16(A[5] + 0x4016)) {
+            PORT_UNTESTED("mslugx platform_find_class: found");
+            A[7] += 12; CPU.c = 1; rts(); return;
+        }
+        port_call(0x1382A, 0x13D48);
+    }
+    D[0] = ng_r32(A[7]); D[1] = ng_r32(A[7] + 4); A[0] = ng_r32(A[7] + 8); A[7] += 12;
+    CPU.c = 0;
+    rts();
+}
+/* $A8498: tick of one kind of object (two points at $6E(A6), 16 bytes each: position and speed): each
+ * moves (obj_advance on a copy at $28(A6)) and runs the object's animation; when that has ended the object
+ * goes on at $4188. */
+static void obj_two_points_tick(void)
+{
+    A[7] -= 2; ng_w16(A[7], ng_r16(A[6] + 0x26));
+    SETW(D[7], 2);
+    A[1] = A[6] + 0x6E;
+    do {
+        A[0] = A[6] + 0x28;
+        for (int i = 0; i < 4; i++, A[0] += 4) ng_w32(A[0], ng_r32(A[1] + 4 * i));
+        ng_push32(A[1]);
+        A[7] -= 2; ng_w16(A[7], W(D[7]));
+        port_call(0x1AC38, 0xA84C0);
+        port_call(0x427A, 0xA84C6);
+        if (CPU.c) ng_w8(A[6] + 0x5F, ng_r8(A[6] + 0x5F) | 0x80);
+        ng_w16(A[6] + 0x26, 0);
+        SETW(D[7], ng_r16(A[7])); A[7] += 2;
+        A[1] = ng_pop32();
+        ng_w32(A[1], ng_r32(A[6] + 0x28)); ng_w32(A[1] + 4, ng_r32(A[6] + 0x2C));
+        A[1] += 0x10;
+        SETW(D[7], W(D[7]) - 1);
+    } while (W(D[7]));
+    ng_w16(A[6] + 0x26, ng_r16(A[7])); A[7] += 2;
+    if (ng_r8(A[6] + 0x5F) & 0x80) { port_tail(0x4188); return; }
+    rts();
+}
+/* $145BC: one step of an object that moves by a speed $62(A6) in the direction $6D(A6): sets the movement
+ * options at $4004-$4009(A5) from its flags, turns speed and direction into D2/D3 ($2E98), drops the step
+ * if a wall on that side was met last time (bits 3/4 of $15(A6)), and moves (obj_move_collide).
+ *   out D0 = the ground result D7, halves swapped */
+static void obj_step(void)
+{
+    uint32_t o = A[6];
+    ng_w32(A[5] + 0x4004, 0);
+    ng_w8(A[5] + 0x4009, 0xFF);
+    ng_w8(A[5] + 0x4008, (ng_r8(o + 0x15) & 0x20) ? 0 : 0xFF);
+    D[0] = ng_r32(o + 0x28); D[1] = ng_r32(o + 0x2C); A[0] = ng_r32(o + 0x38);
+    if (!(ng_r8(o + 0x15) & 0x40)) {
+        PORT_UNTESTED("mslugx obj_step: object in the air");
+        D[2] = ng_r32(o + 0x62); D[3] = 0;
+    } else {
+        if (!(ng_r8(o + 0x5F) & 0x20) && ng_r8(o + 0x6D) == 0x40) ng_w32(A[5] + 0x4004, ng_r32(A[5] + 0x4004) | 0x7FE);
+        if (ng_r8(o + 0x5F) & 0x10) {
+            ng_w32(A[5] + 0x4004, ng_r32(A[5] + 0x4004) | 0x28009800);
+            if (ng_r8(o + 0x6D) != 0x40) ng_w32(A[5] + 0x4004, ng_r32(A[5] + 0x4004) | 0x7FE);
+        }
+        D[0] = ng_r32(o + 0x62);
+        SETB(D[1], ng_r8(o + 0x6D));
+        SETW(D[1], W(D[1]) << 8);
+        port_call(0x2E98, 0x14642);
+        D[3] = 0u - D[0]; D[2] = D[1];
+        if (ng_r8(o + 0x6C) == 0x0D) {
+            PORT_UNTESTED("mslugx obj_step: ground class $0D");
+            D[0] = ng_r32(o + 0x30); D[1] = ng_r32(o + 0x34) - 0x4000;
+            D[2] = (uint32_t)(S32(D[2] - D[0]) >> 5) + D[0];
+            D[3] = (uint32_t)(S32(D[3] - D[1]) >> 5) + D[1];
+        }
+    }
+    D[0] = ng_r32(o + 0x28); D[1] = ng_r32(o + 0x2C); A[0] = ng_r32(o + 0x38);
+    uint8_t f = ng_r8(o + 0x15);
+    ng_w8(o + 0x15, f & ~8);
+    if ((f & 8) && S32(D[2]) >= 0) { D[2] = 0; D[3] = 0; }
+    f = ng_r8(o + 0x15);
+    ng_w8(o + 0x15, f & ~0x10);
+    if ((f & 0x10) && S32(D[2]) < 0) { PORT_UNTESTED("mslugx obj_step: wall on the other side"); D[2] = 0; D[3] = 0; }
+    port_call(0x1448C, 0x146A2);
+    D[0] = D[7];
+    SWAP(D[0]);
+    D[0] = ng_logic32(D[0]);
+    rts();
+}
+/* $13F82: enters the platform A0 into the search grid: its box (position $14/$1C, extended by the four
+ * bytes at $26(A0) times 8) to $2C(A0), and the platform's bit (number $42A4(A5)) into the bytes of the
+ * 32-pixel columns at $426E(A5) and rows at $4280(A5) it covers. */
+static void platform_grid_enter(void)
+{
+    A[1] = ng_r32(A[0] + 0x26);
+    D[0] = ng_r32(A[0] + 0x1C); D[1] = ng_r32(A[0] + 0x20); D[2] = ng_r32(A[0] + 0x14); D[3] = ng_r32(A[0] + 0x18);
+    if (S32(D[0]) > S32(D[2])) { uint32_t t = D[0]; D[0] = D[2]; D[2] = t; }
+    if (S32(D[1]) > S32(D[3])) { uint32_t t = D[1]; D[1] = D[3]; D[3] = t; }
+    for (int i = 4; i < 8; i++) {
+        D[i] = ng_r8(A[1]); A[1]++;
+        SETW(D[i], (int8_t)B(D[i]));
+        if (i == 7) SETW(D[7], W(D[7]) + 1);
+        SETW(D[i], W(D[i]) << 3);
+    }
+    SETW(D[6], W(D[6]) + W(D[4])); SETW(D[7], W(D[7]) + W(D[5]));
+    for (int i = 4; i < 8; i++) { SWAP(D[i]); D[i - 4] += D[i]; }
+    for (int i = 0; i < 4; i++) ng_w32(A[0] + 0x2C + 4 * i, D[i]);
+    for (int i = 0; i < 4; i++) SWAP(D[i]);
+    SETW(D[4], 0xFF80);
+    SETW(D[2], W(D[2]) + 0x80); if (W(D[2]) & 0x8000) { rts(); return; }
+    SETW(D[0], W(D[0]) + 0x80); if (W(D[0]) & 0x8000) { PORT_UNTESTED("mslugx platform_grid_enter: cut on the left"); D[0] = 0; }
+    SETW(D[4], 0x80);
+    SETW(D[3], W(D[3]) - 0x80); if (W(D[3]) & 0x8000) { rts(); return; }
+    SETW(D[1], W(D[1]) - 0x80); if (W(D[1]) & 0x8000) { PORT_UNTESTED("mslugx platform_grid_enter: cut at the top"); D[1] = 0; }
+    SETW(D[4], 0x23F);
+    if (S16(W(D[0])) > 0x23F) { rts(); return; }
+    if (S16(W(D[2])) > 0x23F) { PORT_UNTESTED("mslugx platform_grid_enter: cut on the right"); SETW(D[2], 0x23F); }
+    SETW(D[4], 0x1FF);
+    if (S16(W(D[1])) > 0x1FF) { rts(); return; }
+    if (S16(W(D[3])) > 0x1FF) { PORT_UNTESTED("mslugx platform_grid_enter: cut at the bottom"); SETW(D[3], 0x1FF); }
+    SETW(D[0], W(D[0]) >> 5); SETW(D[2], (W(D[2]) >> 5) - W(D[0]));
+    SETW(D[1], W(D[1]) >> 5); SETW(D[3], (W(D[3]) >> 5) - W(D[1]));
+    SETW(D[7], ng_r16(A[5] + 0x42A4));
+    if (!ng_r8(A[1])) { PORT_UNTESTED("mslugx platform_grid_enter: fifth byte zero"); bit_set(A[5] + 0x4290, D[7]); }
+    A[1] = A[5] + 0x426E + SXW(D[0]);
+    do { bit_set(A[1], D[7]); A[1]++; SETW(D[2], W(D[2]) - 1); } while (W(D[2]) != 0xFFFF);
+    A[1] = A[5] + 0x4280 + SXW(D[1]);
+    do { bit_set(A[1], D[7]); A[1]++; SETW(D[3], W(D[3]) - 1); } while (W(D[3]) != 0xFFFF);
+    rts();
+}
+/* $1945C: has the box at A0 (x, y, w, h words, mirrored by the object's flags) of the moving object A6 left
+ * the area whose limits are the words at $04-$0A of the record at $42F0(A5)? Only the side it moves towards
+ * (position $3C/$40 against $44/$48 of A6) is tested.   out carry set = outside */
+static void area_left(void)
+{
+    A[1] = ng_r32(A[5] + 0x42F0);
+    A[2] = ng_r32(A[1]);
+    for (int i = 0; i < 4; i++) D[i] = ng_r32(A[6] + 0x3C + 4 * i);
+    if (A[2]) {
+        PORT_UNTESTED("mslugx area_left: area relative to an object");
+        D[0] -= ng_r32(A[2] + 0x14); D[1] -= ng_r32(A[2] + 0x18); D[2] -= ng_r32(A[2] + 0x1C); D[3] -= ng_r32(A[2] + 0x20);
+    }
+    D[2] -= D[0]; D[3] -= D[1];
+    SWAP(D[0]); SWAP(D[1]);
+    for (int i = 4; i < 8; i++) { SETW(D[i], ng_r16(A[0])); A[0] += 2; }
+    SETW(D[6], W(D[6]) + W(D[4]));
+    if (ng_r8(A[6] + 0x15) & 1) {
+        uint32_t t = D[4]; D[4] = D[6]; D[6] = t;
+        SETW(D[4], -W(D[4])); SETW(D[6], -W(D[6]));
+    }
+    bool out = false;
+    if (D[2]) {
+        if (S32(D[2]) < 0) { SETW(D[4], W(D[4]) + W(D[0])); out = !((uint16_t)(W(D[4]) - ng_r16(A[1] + 8)) & 0x8000); }
+        else { SETW(D[6], W(D[6]) + W(D[0])); out = ((uint16_t)(W(D[6]) - ng_r16(A[1] + 4)) & 0x8000) != 0; }
+    }
+    if (!out) {
+        SETW(D[7], W(D[7]) + W(D[5]));
+        if (ng_r8(A[6] + 0x15) & 2) {
+            PORT_UNTESTED("mslugx area_left: mirrored vertically");
+            uint32_t t = D[5]; D[5] = D[7]; D[7] = t;
+            SETW(D[5], -W(D[5])); SETW(D[7], -W(D[7]));
+        }
+        if (D[3]) {
+            if (S32(D[3]) < 0) { SETW(D[5], W(D[5]) + W(D[1])); out = !((uint16_t)(W(D[5]) - ng_r16(A[1] + 10)) & 0x8000); }
+            else { SETW(D[7], W(D[7]) + W(D[1])); out = ((uint16_t)(W(D[7]) - ng_r16(A[1] + 6)) & 0x8000) != 0; }
+        }
+    }
+    CPU.c = out;
+    rts();
+}
 /* $11E60: the Y pass of a frame, called in the vertical blank. When a new frame is ready ($1946(A5) differs
  * from $1947(A5)) it walks that frame's draw list through the Y pass table and hides the sprites that are left
  * ($103A6, $10BC8: the original code); carry set if it did. For the host renderer the columns the Y pass shows
@@ -2143,7 +2413,15 @@ static const PortRoutine routines[] = {
     { 0x03CF9A, text_put,       "text_put",       PORT_IGN_FLAGS },
     { 0x03D1B8, text_next,      "text_next",      PORT_IGN_FLAGS },
     { 0x03D244, text_string,    "text_string",    PORT_IGN_FLAGS | PORT_IGN_STACK },
+    { 0x008512, pal_copy,       "pal_copy",       PORT_IGN_FLAGS },
+    { 0x00469C, hit_tick,       "hit_tick",       PORT_IGN_FLAGS },
+    { 0x013CF8, platform_find_class, "platform_find_class", PORT_IGN_FLAGS | PORT_IGN_STACK },
+    { 0x0A8498, obj_two_points_tick, "obj_two_points_tick", PORT_IGN_FLAGS | PORT_IGN_STACK },
+    { 0x0145BC, obj_step,       "obj_step",       PORT_IGN_FLAGS | PORT_IGN_STACK },
+    { 0x013F82, platform_grid_enter, "platform_grid_enter", PORT_IGN_FLAGS },
+    { 0x01945C, area_left,      "area_left",      PORT_IGN_FLAGS },
     /* background */
+    { 0x0C6F9E, bg_scroll,      "bg_scroll",      PORT_IGN_FLAGS | PORT_IGN_STACK },
     { 0x0C714E, bg_load,        "bg_load",        PORT_IGN_FLAGS },
     { 0x0C70FC, bg_load_window, "bg_load_window", PORT_IGN_FLAGS },
     { 0x0C75EE, bg_place,       "bg_place",       PORT_IGN_FLAGS },

@@ -311,9 +311,26 @@ original: the routines of command `$14`, `$12E64`, and `$103A6`/`$10BC8`, which 
 `$013776` (the ground steps in turn) is only called from inside `move_collide`, whose native version does
 that itself, so it needs no native routine.
 
-What is left is spread thin (shares of the remainder): `$0A83CA` 3.5 %, `$008512` (palette copy in the
-vertical blank) 3.2 %, `$004234` (the loop over the objects) 3.1 %, `$0C6F9E` (background parallax) 2.5 %,
-then a long row at 1.5-2.3 %.
+A further batch from the top of the remainder: `pal_copy` (`$008512`, the palette copy in the vertical
+blank), `bg_scroll` (`$0C6F9E`, parallax), `hit_tick` (`$00469C`, swaps and clears the hit box tables once per
+tick), `platform_find_class` (`$013CF8`), `platform_grid_enter` (`$013F82`), `obj_step` (`$0145BC`), `area_left`
+(`$01945C`) and `obj_two_points_tick` (`$0A8498`, the tick of one kind of object - `$0A83CA` in the map is
+its code). With them (90 native routines):
+
+| | 68000 cycles of work |
+|---|---|
+| translated code only | 1,604 million |
+| 90 native routines | 304 million (19 %) |
+
+So 81 % of the work is native. Not ported on purpose: `$004234` (the loop over the objects: four
+instructions per object that never return, the objects leave it by switching the stack) and `$01AAC2` (clears
+the video RAM, four times in the run). Paths of this batch no run has reached: the cuts and the fifth byte
+in `platform_grid_enter`, a found class in `platform_find_class`, an object in the air, ground class `$0D`
+and a wall on the other side in `obj_step`, an area relative to an object and vertical mirroring in
+`area_left`.
+
+`tools/port_test.py` now fails a run that ends with an exit code (a native routine that fell back to its
+own address crashed the launcher without any check reporting it).
 
 ## Open points
 
