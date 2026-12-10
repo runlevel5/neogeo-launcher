@@ -332,6 +332,58 @@ and a wall on the other side in `obj_step`, an area relative to an object and ve
 `tools/port_test.py` now fails a run that ends with an exit code (a native routine that fell back to its
 own address crashed the launcher without any check reporting it).
 
+Shape of the remaining 19 % (profile with the 90 native routines; shares of the remainder): the largest
+routine is 3.8 %, 26 routines are at 1 % or more, 58 at 0.5 % or more. The 10 largest make up 22 %, the 20
+largest 36 %, 40: 54 %, 80: 72 %, 160: 88 %. Largest that can be ported: `$004ED2` 2.4 %, `$0022AC` (vertical
+blank handler) 2.4 %, `$0C135C` 2.0 %, `$0C7CA6` 2.0 %, `$0182BC` 1.8 %, `$0C81C0` 1.7 %, `$0040AC`, `$0036CC`,
+`$03CB3A` 1.5 % each, `$0C748E` (background scroll), `$01444A`, `$0C0FEA` 1.4 % each.
+
+## Lifted code: every routine native, in 68000 design
+
+The goal is to need no 68000 execution at all, so that features can be built on the game's code; a clean
+redesign comes after. First step: every routine as a native routine that keeps the 68000's design - its
+registers, flags and memory layout - like the hand-written ones. That cannot be done by hand (4,809 routines,
+897 of them run in the test run), so a converter does it.
+
+`tools/port_lift.py <work dir>` reads the translator's C code for the first MiB (`gen/m0`) and writes it again
+without the 68000's time: the cycle counting and the event check after every instruction go, the routine
+itself stays. A check remains at every taken branch; it counts a budget down, so a loop that waits for time
+hands back instead of running for ever. Result: `lift/*.c` and `lift.so` in the work folder (derived from the
+game, stays local): 39,148 pieces of code, 200,319 instructions.
+
+`--port-lift lift.so` (with `--recomp game.so`) loads it. In the untimed mode's work phase the dispatcher
+then runs lifted routines one after the other - and the hand-written native routines where there is one -
+until the program reaches code that is not lifted: a routine with a wait loop, the BIOS, the bank ROM, RAM.
+Calls that native routines make into the game's code use the lifted routines too. A status register write
+ends the run, so interrupts are taken where the 68000 takes them.
+
+To compare the two, the work phase got an exact form, `--untimed-exact`: it advances in single steps with
+the time standing still and stops at the first instruction of a wait loop (the old form samples every 512
+cycles and gives up after 8 frames of work, which depends on how fast the code is). `--port-lift` implies it.
+
+Checked: game state (RAM and video RAM hash) and picture are identical in every frame between
+`--untimed-exact --port` and `--port-lift`, over the 14,000 frames of the test run and 6,000 frames from each
+of the four save states of mission 2. No lifted routine ran out of its budget. `tools/port_test.py` runs this
+comparison when `lift.so` lies beside the game library.
+
+| | 68000 cycles of work (test run) |
+|---|---|
+| translated code only | 1,604 million |
+| 90 hand-written native routines | 303 million (19 %) |
+| plus lifted code | 15 million (0.9 %) |
+
+What is still translated code, on purpose for now: the vertical blank handler and what it calls directly
+(`$0022AC`, `$0036CC`, `$03CB3A`, `$0026FA`, `$0121DA`, `$00272A`), because it runs while the time passes, and
+the main loop (`$0038EC`), which holds the wait loop.
+
+Limits:
+- The lifted routines are the translator's output minus the time. They are native C functions in the
+  68000's design, not readable source; a routine a feature has to change is rewritten by hand, as before.
+- They still return to a dispatcher at every call and return; they do not call each other as C functions yet.
+- Only code the translator has seen is lifted: what ran in its training runs. Other code falls back to the
+  interpreter as before. More play (save states of all missions) extends both.
+- The bank ROM (modules m1 and up) is not lifted; in the test run it holds 0.1 % of the work at most.
+
 ## Open points
 
 - `$0038EC` (6 % in the profile) is the main loop: its share is the work it does while waiting (`$39BA`), which

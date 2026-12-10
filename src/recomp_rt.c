@@ -590,7 +590,11 @@ int recomp_run_to(int pos)
             continue;                                  /* costs no cycles, as in the interpreter */
         }
         hle_break_check(pc);
-        if (ngl_port && port_dispatch(pc)) continue;  /* native routine in place of the 68000 routine (port.c) */
+        if (ngl_port && port_dispatch(pc)) {          /* native routine in place of the 68000 routine (port.c) */
+            if (ngl_free_exact) ng_cycles = target;   /* single steps: a native routine is one */
+            continue;
+        }
+        if (ngl_free_exact == 2 && port_lift_try()) { ng_cycles = target; continue; }   /* lifted code, as one step */
         ng_func_t fn = lookup(pc);
         if (fn && verify_enabled) {
             ng_cpu_t s0 = CPU;
@@ -768,6 +772,23 @@ void recomp_run_free(int cyc)
     ngl_seg_break = 0;
 }
 
+/* the same in single steps (--untimed-exact): one instruction of translated code, one native routine, or one
+   run of lifted code (lift: use it). Returns the cycles the step took. */
+int recomp_run_free_step(void)
+{
+    int pos = recomp_line_now();
+    int64_t now = ng_cycles, c0 = now - 1;
+    ng_cycles = c0;
+    ngl_seg_break = 0;
+    ngl_free_exact = ngl_port_lifted ? 2 : 1;
+    recomp_run_to(pos);
+    ngl_free_exact = 0;
+    ngl_seg_break = 0;
+    int used = (int)(ng_cycles - c0);
+    ng_cycles = now;                              /* the time stands still, whatever the step took */
+    return used;
+}
+
 bool recomp_cpu_stopped(void) { return CPU.stopped != 0; }
 void recomp_io_reset(void) { io_touched = false; nwlog[0] = nwlog[1] = 0; niow = 0; iow_over = false; }
 bool recomp_io_touched(void) { return io_touched; }
@@ -799,6 +820,7 @@ bool recomp_run_until_return(bool hooks)
         if (pc == ret && CPU.a[7] == sp0 + 4) { ok = true; break; }
         if (pc >= 0xC00000 && pc < 0xD00000) { to_musashi(); hle_instr_hook(pc); from_musashi(); continue; }
         if (hooks && ngl_port && port_dispatch(pc)) continue;
+        if (hooks && ngl_free_exact == 2 && port_lift_one(pc)) continue;   /* work phase with lifted code */
         ng_func_t fn = lookup(pc);
         if (fn) {
             int64_t c0 = ng_cycles;

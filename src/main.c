@@ -325,6 +325,20 @@ static void untimed_catch_up(void)
     uint32_t pc = (recomp_active() ? recomp_current_pc() : m68k_get_reg(NULL, M68K_REG_PC)) & 0xFFFFFF;
     if (port_is_yield(pc)) { armed = true; return; }
     if (!armed) return;
+    if (ngl_untimed == 2 && recomp_active()) {
+        /* exact: step by step up to the first instruction of a wait loop. The limit is only a safeguard
+           against a wait loop the port data does not know (200 frames of work). */
+        int64_t left = 200LL * LINES_PER_FRAME * M68K_CYC_PER_LINE;
+        while (left > 0) {
+            if (recomp_cpu_stopped()) return;
+            left -= recomp_run_free_step();
+            if (port_is_yield(recomp_current_pc() & 0xFFFFFF)) return;
+        }
+        armed = false;
+        port_log("untimed: no wait loop reached after 200 frames of work, PC=%06x (frame %llu) - timed until the next one\n",
+                 recomp_current_pc() & 0xFFFFFF, (unsigned long long)ng->frame);
+        return;
+    }
     for (int n = 0; n < UNTIMED_MAX; n++) {
         if (recomp_active()) {
             if (recomp_cpu_stopped()) return;
@@ -596,6 +610,8 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--no-auto-recomp")) auto_recomp = false;
         else if (!strcmp(argv[i], "--show-fps")) show_fps = true;
         else if (!strcmp(argv[i], "--untimed")) ngl_untimed = 1;                    /* experimental, see port.c */
+        else if (!strcmp(argv[i], "--untimed-exact")) ngl_untimed = 2;
+        else if (!strcmp(argv[i], "--port-lift") && i + 1 < argc) { ngl_port = 1; ngl_untimed = 2; port_lift_set(argv[++i]); }
         else if (!strcmp(argv[i], "--port")) ngl_port = 1;
         else if (!strcmp(argv[i], "--port-check")) ngl_port = ngl_port_check = 1;
         else if (!strcmp(argv[i], "--port-render")) ngl_port = ngl_port_render = 1;

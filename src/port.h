@@ -30,7 +30,10 @@ typedef struct {
     void (*frame_start)(void);                /* host renderer: before every emulated frame (may be NULL) */
 } PortGame;
 
-extern int ngl_untimed;      /* --untimed: the 68000 is not limited by its clock between two waits */
+extern int ngl_untimed;      /* --untimed: the 68000 is not limited by its clock between two waits;
+                                2 (--untimed-exact): the work phase stops at the first instruction of a wait
+                                loop, not at the next sample, so the result does not depend on how the work
+                                is run */
 extern int ngl_port;         /* --port: native routines replace translated ones */
 extern int ngl_port_check;   /* --port-check: every call of a native routine is compared with the original */
 
@@ -41,6 +44,14 @@ bool port_dispatch(uint32_t pc);              /* dispatcher: true if a native ro
 void port_call(uint32_t addr, uint32_t ret);  /* native code: jsr addr (ret = the original return address) */
 void port_tail(uint32_t addr);                /* native code: finish the routine in the original code from addr */
 void port_stats(void);
+/* Lifted code (tools/port_lift.py): the game's translated routines without the 68000's time, loaded from a
+ * library of their own. They run in the untimed mode's work phase, in place of the translated code. */
+extern int ngl_lift_budget;                   /* taken branches left before a lifted routine hands back */
+extern int ngl_port_lifted;                   /* --port-lift: lifted code is loaded and used */
+extern int ngl_free_exact;                    /* work phase in single steps: 1 translated code, 2 lifted code */
+void port_lift_set(const char *path);         /* --port-lift FILE, before port_init */
+bool port_lift_one(uint32_t pc);              /* one lifted routine from pc, if there is one */
+bool port_lift_try(void);                     /* dispatcher: true if lifted code ran from CPU.pc */
 /* marks a path of a native routine that no test run has reached, so no call has been checked there: says so
    once when it is reached (a --port-check run then checks it like any other call) */
 #define PORT_UNTESTED(what) do { static bool seen_; if (!seen_) { seen_ = true; port_untested(what); } } while (0)
@@ -49,6 +60,7 @@ int  port_tick_vblanks(int *normal);         /* vblanks the last logic tick took
 
 /* recomp_rt.c */
 void recomp_run_free(int cyc);
+int  recomp_run_free_step(void);
 bool recomp_cpu_stopped(void);
 bool recomp_run_until_return(bool hooks);
 void recomp_io_reset(void);

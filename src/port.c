@@ -16,6 +16,7 @@
  *
  * Native routines only run with a translated game (not in the interpreter). */
 #include "port.h"
+#include "platform.h"
 #include "ngcd.h"
 #include "recomp_rt.h"
 #include <neogeorecomp/bus.h>
@@ -32,6 +33,92 @@ typedef struct { uint64_t calls, checked, mismatch, unchecked; } Stat;
 static Stat *stat;
 static int depth;                         /* > 0: inside a check */
 static bool in_reference;                 /* the original code is running for a check */
+
+/* ---- lifted code ---- */
+typedef void (*LiftFn)(void);
+typedef struct { uint32_t pc; LiftFn fn; } LiftEntry;
+int ngl_lift_budget, ngl_free_exact, ngl_port_lifted;
+#define LIFT_BUDGET 4000000
+static const char *lift_path;
+static LiftFn *lift_map;                  /* per word address below $100000 */
+static const LiftEntry *lift_tab; static size_t lift_n;
+static uint64_t lift_runs, lift_routines, lift_native, lift_dropped;
+void port_lift_set(const char *path) { lift_path = path; }
+
+static void lift_drop(LiftFn fn)          /* a routine the lifted mode must not run: all its addresses */
+{
+    for (size_t i = 0; i < lift_n; i++)
+        if (lift_tab[i].fn == fn && lift_tab[i].pc < 0x100000) lift_map[lift_tab[i].pc >> 1] = NULL;
+}
+
+static void lift_load(void)
+{
+    void *lib = plat_dlopen(lift_path);
+    const LiftEntry *t = lib ? plat_dlsym(lib, "ngl_lift_table") : NULL;
+    const size_t *n = lib ? plat_dlsym(lib, "ngl_lift_count") : NULL;
+    if (!t || !n) { port_log("port: cannot load the lifted code %s\n", lift_path); return; }
+    lift_tab = t; lift_n = *n;
+    lift_map = calloc(0x80000, sizeof *lift_map);
+    for (size_t i = 0; i < lift_n; i++)
+        if (t[i].pc < 0x100000 && !(t[i].pc & 1)) lift_map[t[i].pc >> 1] = t[i].fn;
+    /* routines with a wait loop stay translated code: there the time has to pass */
+    int waits = 0;
+    for (int i = 0; game && i < game->nyield; i++)
+        if (game->yield[i] < 0x100000 && lift_map[game->yield[i] >> 1]) { lift_drop(lift_map[game->yield[i] >> 1]); waits++; }
+    ngl_port_lifted = 1;
+    port_log("port: lifted code: %zu instruction addresses, %d routine(s) with wait loops left out\n", lift_n, waits);
+}
+
+/* Runs lifted routines (and the hand-written native ones) from CPU.pc on, one after the other, until the
+   program reaches code that is not lifted: a wait loop, the BIOS, the bank ROM, RAM. Costs no 68000 time. */
+bool port_lift_try(void)
+{
+    uint32_t pc = CPU.pc & 0xFFFFFF;
+    if (!lift_map || pc >= 0x100000 || (pc & 1) || !lift_map[pc >> 1]) return false;
+    int64_t c0 = ng_cycles;
+    ngl_lift_budget = LIFT_BUDGET;
+    lift_runs++;
+    for (;;) {
+        ng_pc_hi = CPU.pc & 0xFF000000u;
+        CPU.pc &= 0xFFFFFF;
+        pc = CPU.pc;
+        if (CPU.stopped || pc >= 0x100000 || (pc & 1)) break;
+        if (port_hooked(pc)) { port_dispatch(pc); lift_native++; continue; }
+        LiftFn fn = lift_map[pc >> 1];
+        if (!fn) break;
+        fn();
+        lift_routines++;
+        if (ng_sr_written) break;             /* the dispatcher takes the interrupts this unmasked */
+        if (ngl_lift_budget < 0) {            /* a loop that does not end: probably waits for time to pass */
+            lift_drop(fn);
+            if (lift_dropped++ < 20)
+                port_log("port: lifted routine at %06x ran out of its budget (frame %llu) - left to the translated code\n",
+                         pc, (unsigned long long)ng->frame);
+            break;
+        }
+    }
+    CPU.pc |= ng_pc_hi;
+    ng_cycles = c0;
+    return true;
+}
+
+/* one lifted routine from pc, for the calls native routines make into the game's code (port_call) while
+   lifted code is in use */
+bool port_lift_one(uint32_t pc)
+{
+    if (!lift_map || pc >= 0x100000 || (pc & 1) || !lift_map[pc >> 1]) return false;
+    LiftFn fn = lift_map[pc >> 1];
+    ngl_lift_budget = LIFT_BUDGET;
+    fn();
+    lift_routines++;
+    if (ngl_lift_budget < 0) {
+        lift_drop(fn);
+        if (lift_dropped++ < 20)
+            port_log("port: lifted routine at %06x ran out of its budget (frame %llu) - left to the translated code\n",
+                     pc, (unsigned long long)ng->frame);
+    }
+    return true;
+}
 
 void port_init(const char *set, uint32_t prom_hash)
 {
@@ -52,6 +139,7 @@ void port_init(const char *set, uint32_t prom_hash)
     for (int i = 0; i < game->nroutines && i < 255; i++)
         if (game->routines[i].addr < 0x100000) hook_idx[game->routines[i].addr >> 1] = (uint8_t)(i + 1);
     port_log("port: %s, %d native routine(s)%s\n", game->set, game->nroutines, ngl_port_check ? ", checking every call" : "");
+    if (lift_path) lift_load();
 }
 
 bool port_is_yield(uint32_t pc)
@@ -217,6 +305,10 @@ void port_frame_start(void)
 void port_stats(void)
 {
     pr_stats();
+    if (lift_map)
+        port_log("port: lifted code: %llu runs, %llu routine entries, %llu native routine calls in them, %llu routine(s) dropped\n",
+                 (unsigned long long)lift_runs, (unsigned long long)lift_routines, (unsigned long long)lift_native,
+                 (unsigned long long)lift_dropped);
     if (!game || !ngl_port) return;
     for (int i = 0; i < game->nroutines; i++) {
         const PortRoutine *r = &game->routines[i];
