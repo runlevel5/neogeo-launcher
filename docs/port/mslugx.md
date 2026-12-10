@@ -376,9 +376,23 @@ What is still translated code, on purpose for now: the vertical blank handler an
 (`$0022AC`, `$0036CC`, `$03CB3A`, `$0026FA`, `$0121DA`, `$00272A`), because it runs while the time passes, and
 the main loop (`$0038EC`), which holds the wait loop.
 
+The lifted code is written in a readable form: one statement per line, the registers as `D0`-`A7`, writes to
+a register's lower word or byte as `SET_W`/`SET_B`, hexadecimal offsets, the instruction as a comment on its
+label, and the ways a routine is entered and left as macros (`ENTRY`, `CALL`, `CALL_ABS`, `RETURN`, `BRANCH`,
+`CONTINUE_AT` in `lift_common.h`); calls of hand-written native routines carry their names. A temporary
+that is used once, in the next statement, is folded into it when it stays the first thing the statement
+evaluates, so most instructions are one line: `D0 = ng_add32(ng_r32(A0 + 0x14), D0);`.
+
+That this form is the same program is proven, not assumed: `port_lift.py --verify` also builds the plain
+form (the translator's text with only the time taken out) and compares the object files byte by byte. All
+eight are identical. Two things were tried and left out because they did not pass that test, although the
+code they compile to is equivalent: folding two register reads in another order than they were read, and
+folding into `SET_W`/`SET_B`.
+
 Limits:
-- The lifted routines are the translator's output minus the time. They are native C functions in the
-  68000's design, not readable source; a routine a feature has to change is rewritten by hand, as before.
+- The lifted routines are still the translator's output, instruction by instruction, with the 68000's
+  flags computed everywhere. They read like annotated assembly, not like source; a routine a feature has to
+  change is rewritten by hand, as before.
 - They still return to a dispatcher at every call and return; they do not call each other as C functions yet.
 - Only code the translator has seen is lifted: what ran in its training runs. Other code falls back to the
   interpreter as before. More play (save states of all missions) extends both.
