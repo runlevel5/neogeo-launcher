@@ -388,6 +388,34 @@ static bool activate_file(const char *name, uint32_t offset, uint32_t size, uint
     return false;
 }
 
+/* diagnostics (translated code): NGL_FNPROF=file@from-to adds up the 68000 cycles of every piece of translated
+   code the dispatcher starts, by its start address, over the frames from..to-1; same file format as
+   NGL_PCPROF, so tools/port_map.py reads it. Native routines of the port take no cycles and do not appear:
+   the profile shows what is left to the 68000 code. */
+static void fnprof(uint32_t pc, int64_t cyc)
+{
+    static int on = -1; static long from, to; static char path[512];
+    static uint64_t *sum; static uint32_t *cnt;
+    if (on < 0) {
+        const char *e = getenv("NGL_FNPROF"), *at = e ? strrchr(e, '@') : NULL;
+        on = at && sscanf(at + 1, "%ld-%ld", &from, &to) == 2;
+        if (on) {
+            snprintf(path, sizeof path, "%.*s", (int)(at - e), e);
+            sum = calloc(0x300000, sizeof *sum); cnt = calloc(0x300000, sizeof *cnt);
+        }
+    }
+    if (on != 1) return;
+    long f = (long)ng->frame;
+    if (f >= to) {
+        FILE *o = fopen(path, "w");
+        for (unsigned a = 0; o && a < 0x300000; a++) if (cnt[a]) fprintf(o, "%06x %llu %u\n", a, (unsigned long long)sum[a], cnt[a]);
+        if (o) fclose(o);
+        on = 2;
+        return;
+    }
+    if (f >= from && pc < 0x300000 && cyc > 0) { sum[pc] += (uint64_t)cyc; cnt[pc]++; }
+}
+
 static inline ng_func_t lookup(uint32_t pc)
 {
     pc &= 0xFFFFFF;
@@ -650,6 +678,7 @@ int recomp_run_to(int pos)
             if (bad_dispatch_flag && ng_cycles == c0) goto fallback;   /* address without an entry: interpreter */
             st_native_calls++;
             st_native_cycles += (uint64_t)(ng_cycles - c0);
+            fnprof(pc, ng_cycles - c0);
             continue;
         }
         /* Execute simple untranslated instructions in RAM directly: RAM jump vectors and stubs that games
@@ -776,7 +805,7 @@ bool recomp_run_until_return(bool hooks)
             ng_next_event = INT64_MAX;
             bad_dispatch_flag = 0;
             fn();
-            if (!(bad_dispatch_flag && ng_cycles == c0)) continue;
+            if (!(bad_dispatch_flag && ng_cycles == c0)) { fnprof(pc, ng_cycles - c0); continue; }
         }
         if (pc >= WRAM_LO && pc < WRAM_HI && try_ram_modules(pc)) continue;
         to_musashi();

@@ -282,15 +282,47 @@ start position, `$4034`-`$4040` position and movement before a platform, `$4044`
 changed the movement, `$4050` platform just handled, `$405C`/`$4060`/`$4064` best support (height, object,
 ground class), `$401C`-`$4022` limits, `$69CC` vertical offset.
 
+## Measured: what is left to the 68000
+
+`NGL_FNPROF=file@from-to` (translated code, `src/recomp_rt.c`) adds up the cycles of the translated code by
+the address the dispatcher starts it at; native routines take no cycles. Test run, frames 1800-13990,
+`--untimed`, without the main loop's waiting (`$39B0`-`$3A3E`):
+
+| | 68000 cycles of work |
+|---|---|
+| translated code only | 1,604 million |
+| with the 82 native routines (`--port`) | 465 million (29 %) |
+| after `anim_run` really ran natively, and the rest of `y_pass_frame` and `move_collide` | 373 million (23 %) |
+
+So 77 % of the work is native.
+
+The first measurement showed `anim_run` as the largest part of the remainder, and the reason was a mistake:
+its command numbers were off by two. The script's command bytes are multiples of 4 (offsets into the branch
+table at `$42C0`): `$00` frame, `$04` piece, `$08` jump, `$0C` conditional jump, `$10` piece chosen by an
+object byte, `$14` call, `$18`/`$1C`/`$20` set a byte/word/long of the object, `$24` count down, `$28` end,
+`$2C` jump table, `$30` sound. The native routine compared with 2, 6 and `$2A`, never matched, and handed
+every call to the original code - which is why the checker never complained. It is fixed and now checked for
+real; a command the native code does not know is logged once. The lesson for the checker: a native routine
+that always falls back passes every check, so the cycle profile is the test that it does any work. In the
+last profile no native routine has 68000 code of its own range left running.
+
+Also native now: the loop of `y_pass_frame` and the end of `move_collide`. What they call out to stays
+original: the routines of command `$14`, `$12E64`, and `$103A6`/`$10BC8`, which hide the left-over sprites.
+`$013776` (the ground steps in turn) is only called from inside `move_collide`, whose native version does
+that itself, so it needs no native routine.
+
+What is left is spread thin (shares of the remainder): `$0A83CA` 3.5 %, `$008512` (palette copy in the
+vertical blank) 3.2 %, `$004234` (the loop over the objects) 3.1 %, `$0C6F9E` (background parallax) 2.5 %,
+then a long row at 1.5-2.3 %.
+
 ## Open points
 
 - `$0038EC` (6 % in the profile) is the main loop: its share is the work it does while waiting (`$39BA`), which
   the untimed mode leaves out. Not a candidate.
-- What is left is a long tail: no routine above about 0.5 % of the work. Native from it so far: `ground_move`
-  (`$013776`, takes the ground steps in turn), `obj_move_collide` (`$01448C`), `list_count_kinds` (`$019E40`),
+- What is left is a long tail: no routine above about 0.5 % of the work. Native from it so far: `obj_move_collide` (`$01448C`), `list_count_kinds` (`$019E40`),
   `obj_advance` (`$01AC3C`), and the text layer: `text_put` (`$03CF9A`), `text_next` (`$03D1B8`, with the
   backslash commands n, c, p, l), `text_string` (`$03D244`). Not reached by any run: the position command and
-  an address outside the layer in the text, class `$38` at the start of `ground_move`, bit 7 of the contact
+  an address outside the layer in the text, bit 7 of the contact
   bits in `obj_move_collide`.
 - Next by work: `$008512` (palette copy in the vertical blank), `$0C6F9E`, `$00469C`, `$0145BC`, `$013CF8`,
   `$004ED2`, `$0C7CA6`, `$013F82`, `$01945C`; the other animation commands; the rest of the background

@@ -158,6 +158,7 @@ static void ground_probe(void)
 #define SET32(off, v)  ng_w32(A[5] + (off), (uint32_t)(v))
 #define S32(v)         ((int32_t)(v))
 #define S16(v)         ((int16_t)(v))
+#define SXW(r)         ((uint32_t)(int32_t)S16(W(r)))
 
 /* $1382A: next platform object. $406A(A5) walks a list of object pointers ending in 0 (set up by $1381C: the
  * two objects at $10C72E and $10D7B6); after the list the search goes on in the original code at $1424C. An
@@ -585,7 +586,36 @@ end:
     D[6] = V32(0x405C);
     A[1] = V32(0x4060);
     D[7] = V32(0x4064);
-    port_tail(0x13B92);
+    /* the result: $12E64 (still the original code) for the ground found, then the new position relative to
+       the object the mover now stands on (A1), and the way that was left */
+    SETW(D[5], W(D[7]));
+    port_call(0x12E64, 0x13B98);
+    SWAP(D[7]);
+    bool ground = false;                              /* stays on the level's ground: A1 = $10E968 */
+    if (D[6] != 0xFFFFFFFFu) {
+        if (!V8(0x4009) || D[6] == 0x80000000u) ground = true;
+        else { D[6] += 1; D[1] += D[6]; }
+    }
+    if (!ground) {
+        SET16(0x4012, V16(0x4012) | 1);
+        if (W(D[7]) == 9) ground = true;
+    }
+    if (ground) A[1] = 0x10E968;
+    SWAP(D[7]);
+    D[2] = D[0]; D[3] = D[1];
+    if (A[0]) { D[2] += ng_r32(A[0] + 0x14); D[3] += ng_r32(A[0] + 0x18); }
+    D[0] = V32(0x402C); D[1] = V32(0x4030);
+    A[0] = A[1];
+    if (A[0]) {
+        D[0] -= ng_r32(A[0] + 0x1C); D[1] -= ng_r32(A[0] + 0x20);
+        D[2] -= ng_r32(A[0] + 0x14); D[3] -= ng_r32(A[0] + 0x18);
+    }
+    D[2] -= D[0]; D[3] -= D[1];
+    D[0] += D[2];
+    D[1] = ng_add32(D[3], D[1]);
+    SETW(D[6], V16(0x4012));
+    SETW(D[4], ng_logic16(V16(0x4068)));
+    rts();
 }
 
 /* ---------- platform search ($14160, $1424C) ----------
@@ -797,10 +827,11 @@ static void anim_piece_body(void)
 static void anim_piece(void) { anim_piece_body(); rts(); }
 
 /* $427E: run the animation script of the state in A0 for the object in A6. (A0) points to the script; $4(A0)
- * is the time left of the current frame, $6(A0) the speed. Command 2 ends a frame: its byte is the frame's
- * duration, 0 holds it for ever. When the time is used up the script pointer moves on; an animation running
- * backwards in time (negative) shows the next frame at once. Command 6 queues a piece (anim_piece), $2A and a
- * frame followed by $28 end the animation (D7 = -1). The other commands are still the original code.
+ * is the time left of the current frame, $6(A0) the speed. The command bytes are multiples of 4 (offsets into
+ * the branch table at $42C0). Command 0 ends a frame: its byte is the frame's duration, 0 holds it for ever.
+ * When the time is used up the script pointer moves on; an animation running backwards in time (negative)
+ * shows the next frame at once. Command 4 queues a piece (anim_piece), $28 - also right after a frame - ends
+ * the animation (D7 = -1); the other commands jump, set object fields or call out.
  * -$1C20(A5) counts the frames shown, $17(A6) counts down. */
 static void anim_run(void)
 {
@@ -812,14 +843,91 @@ static void anim_run(void)
     for (;;) {
         D[7] = ng_r8(A[1]);
         A[1]++;
-        if (W(D[7]) == 6) {
+        if (W(D[7]) == 4) {
             ng_push32(0x4360 | ng_pc_hi);
             anim_piece_body();
             A[7] += 4;
             continue;
         }
-        if (W(D[7]) == 0x2A) goto ended;
-        if (W(D[7]) != 2) { port_tail(0x42A0); return; }
+        if (W(D[7]) == 0x28) goto ended;
+        if (W(D[7]) != 0) {
+            /* the other commands; all but $10 store the script pointer and go on */
+            switch (W(D[7])) {
+            case 0x08:                                /* jump */
+                A[1] = ng_r32(A[1] + 1);
+                break;
+            case 0x0C:                                /* jump if a byte of the object is (not) zero */
+                SETB(D[1], ng_r8(A[1]) ? 0xFF : 0);
+                SETW(D[0], ng_r16(A[1] + 1));
+                D[7] = ng_r32(A[1] + 3);
+                A[1] += 7;
+                SETB(D[0], ng_r8(A[6] + SXW(D[0])) ? 0xFF : 0);
+                if (B(D[0]) == B(D[1])) A[1] = D[7];
+                break;
+            case 0x10:                                /* one of several pieces, chosen by a byte of the object */
+                D[0] = ng_r8(A[1]);
+                SETW(D[1], ng_r16(A[1] + 1));
+                A[1] += 3;
+                ng_push32(A[1] + SXW(D[1]));
+                SETB(D[0], ng_r8(A[6] + SXW(D[0])));
+                SETW(D[0], W(D[0]) << 3);
+                if (W(D[0]) >= W(D[1])) { PORT_UNTESTED("mslugx anim_run: piece number past the list"); SETW(D[0], W(D[1]) - 8); }
+                if (ng_r8(A[1] + SXW(D[0])) != 4) port_log("port: mslugx anim_run: piece list without piece at %06x\n", A[1]);
+                A[1] = A[1] + 1 + SXW(D[0]);
+                ng_push32(0x444E | ng_pc_hi);
+                anim_piece_body();
+                A[7] += 4;
+                A[1] = ng_pop32();
+                continue;
+            case 0x14:                                /* call a routine with the bytes that follow (A0) */
+                ng_push32(A[0]);
+                D[0] = ng_r8(A[1]); A[1]++;
+                ng_push32(A[1] + SXW(D[0]));
+                D[7] = ng_r32(A[1]); A[1] += 4;
+                SETW(D[0], W(D[0]) - 4);
+                A[0] = A[1];
+                A[1] = D[7];
+                port_call(A[1] & 0xFFFFFF, 0x44EE);
+                A[1] = ng_pop32();
+                A[0] = ng_pop32();
+                break;
+            case 0x18:                                /* set a byte, a word, a long of the object */
+                SETB(D[0], ng_r8(A[1])); SETW(D[1], ng_r16(A[1] + 1)); A[1] += 3;
+                ng_w8(A[6] + SXW(D[1]), B(D[0]));
+                break;
+            case 0x1C:
+                D[0] = ng_r8(A[1]); SETW(D[1], ng_r16(A[1] + 1)); A[1] += 3;
+                ng_w16(A[6] + D[0], W(D[1]));
+                break;
+            case 0x20:
+                D[0] = ng_r8(A[1]); D[1] = ng_r32(A[1] + 1); A[1] += 5;
+                ng_w32(A[6] + D[0], D[1]);
+                break;
+            case 0x24:                                /* count a byte of the object down */
+                D[0] = ng_r8(A[1]); A[1]++;
+                ng_w8(A[6] + D[0], (uint8_t)(ng_r8(A[6] + D[0]) - 1));
+                break;
+            case 0x2C:                                /* jump through a table by a byte of the object */
+                D[0] = ng_r8(A[1]); SETW(D[2], ng_r16(A[1] + 1)); A[1] += 3;
+                SETB(D[0], ng_r8(A[6] + D[0]));
+                SETW(D[0], W(D[0]) * 2);
+                if (W(D[0]) < W(D[2])) A[1] += (uint32_t)(int32_t)S16(ng_r16(A[1] + SXW(D[0])));
+                A[1] += SXW(D[2]);
+                break;
+            case 0x30:                                /* sound */
+                D[0] = ng_r16(A[1] + 1); A[1] += 3;
+                A[7] -= 8; ng_w32(A[7], A[0]); ng_w32(A[7] + 4, A[1]);
+                port_call(0x120F8, 0x4498);
+                A[0] = ng_r32(A[7]); A[1] = ng_r32(A[7] + 4); A[7] += 8;
+                break;
+            default:
+                { static uint8_t seen[256]; if (!seen[B(D[7])]) { seen[B(D[7])] = 1; port_log("port: mslugx anim_run: command %02x left to the original code\n", B(D[7])); } }
+                port_tail(0x42A0);
+                return;
+            }
+            ng_w32(A[0], A[1]);
+            continue;
+        }
         D[7] = 0;
         ng_w8(A[5] - 0x1C20, (uint8_t)(ng_r8(A[5] - 0x1C20) + 1));
         SETB(D[1], ng_r8(A[1]));
@@ -856,6 +964,8 @@ ended:
     SETW(D[7], ng_asr16(W(D[7]), 1));
     rts();
 }
+/* $427A: the same for the object's own animation state at $20(A6) */
+static void anim_run_obj(void) { A[0] = A[6] + 0x20; anim_run(); }
 
 /* ---------- sprite drawing: the tile pass ($A086 and $A0C6 tables) ----------
  * A frame's draw list is turned into hardware sprites in two passes. The tile pass (here) runs while the frame
@@ -1164,7 +1274,6 @@ static void draw_sort(void)
  *   $5978 plain            $59FE with the fade levels $191A/$191C/$191E(A5) added to the three parts, 0..31
  *   $5EA0 blend of the palettes A0 and A1 by D0.w (0 = A0 only, 31 and above = A1 only; the steps come from
  *         the table of signed bytes at $51D8, 64 per factor)          $62AE the same with the fade */
-#define SXW(r) ((uint32_t)(int32_t)S16(W(r)))
 static void pal_store(uint32_t idx) { ng_w16(A[4], ng_r16(A[3] + (uint32_t)(int32_t)S16(idx))); A[4] += 2; }
 static void fade_clamp(uint32_t *r, uint32_t level_at)
 {
@@ -1732,6 +1841,27 @@ done:
     A[0] = ng_r32(A[5] - 0x182A); A[1] = ng_r32(A[5] - 0x1824);
     rts();
 }
+/* every piece of the draw list A0 through a jump table of the passes: upwards from the list's start, or
+   downwards from its end */
+static void pass_walk(bool down, uint32_t table, uint32_t ret)
+{
+    A[1] = down ? ng_r32(A[0] + 0x400) : A[0];
+    while (down ? A[0] < A[1] : A[1] < ng_r32(A[0] + 0x400)) {
+        if (down) A[1] -= 4;
+        SETW(D[7], ng_r16(A[1]));
+        if (!down) A[1] += 4;
+        A[2] = A[0] + SXW(D[7]);
+        SETW(D[1], ng_r16(A[2] + 6));
+        A[4] = A[5] + 0x3954;
+        if (D[1] & 4) { D[1] &= ~4u; A[4] = A[5] + 0x395C; }
+        SETB(D[7], ng_r16(A[2] + 4) != 0xFFFF ? 0xFF : 0);
+        SETW(D[7], W(D[7]) & 4);
+        SETB(D[7], B(D[7]) | B(D[1]));
+        SETW(D[7], W(D[7]) * 4);
+        A[3] = table;
+        port_call(A[3] + SXW(D[7]), ret);
+    }
+}
 /* $11CFE: the tile pass of a tick. The two draw lists (at $1948(A5) and $294E(A5), end pointer at $400, used
  * in turn: $1946(A5)) are sorted and every piece goes through the jump table: the first list upwards from
  * the start of the sprite areas ($A086), the second downwards from their ends ($A0C6). */
@@ -1751,22 +1881,7 @@ static void tile_pass_frame(void)
         int from = down ? 2 : 0;
         A[4] = A[5] + 0x3954; ng_w16(A[4] + from + 4, ng_r16(A[4] + from));
         A[4] = A[5] + 0x395C; ng_w16(A[4] + from + 4, ng_r16(A[4] + from));
-        A[1] = down ? ng_r32(A[0] + 0x400) : A[0];
-        while (down ? A[0] < A[1] : A[1] < ng_r32(A[0] + 0x400)) {
-            if (down) A[1] -= 4;
-            SETW(D[7], ng_r16(A[1]));
-            if (!down) A[1] += 4;
-            A[2] = A[0] + SXW(D[7]);
-            SETW(D[1], ng_r16(A[2] + 6));
-            A[4] = A[5] + 0x3954;
-            if (D[1] & 4) { D[1] &= ~4u; A[4] = A[5] + 0x395C; }
-            SETB(D[7], ng_r16(A[2] + 4) != 0xFFFF ? 0xFF : 0);
-            SETW(D[7], W(D[7]) & 4);
-            SETB(D[7], B(D[7]) | B(D[1]));
-            SETW(D[7], W(D[7]) * 4);
-            A[3] = down ? 0xA0C6 : 0xA086;
-            port_call(A[3] + SXW(D[7]), down ? 0x11E0E : 0x11D7C);
-        }
+        pass_walk(down, down ? 0xA0C6 : 0xA086, down ? 0x11E0E : 0x11D7C);
         A[6] = ng_pop32();
         map_bank_home();
     }
@@ -1779,44 +1894,6 @@ static void tile_pass_frame(void)
     rts();
 }
 /* ---- smaller routines ---- */
-/* $13776: moves by D2/D3 over the ground: probes the ground under D0/D1 (result to $4016(A5)), then takes
- * horizontal and vertical ground steps in turn - the direction with the longer way still to go, kept in
- * $4028(A5), goes first - until both distances are used up. */
-static void ground_move(void)
-{
-    A[5] = 0x108000;
-    SWAP(D[0]); SWAP(D[1]);
-    ng_w8(A[5] + 0x4014, 0);
-    port_call(0x12938, 0x1378A);
-    ng_w32(A[5] + 0x4016, D[7]);
-    if (W(D[7]) == 0x38) { PORT_UNTESTED("mslugx ground_move: class $38 at the start"); ng_w8(A[5] + 0x4014, 1); }
-    SWAP(D[0]); SWAP(D[1]);
-    ng_w32(A[5] + 0x4028, 0);
-    bool h;
-    if (D[2]) h = true; else if (D[3]) h = false; else goto end;
-    for (;;) {
-        if (!h) {
-            port_call(0x1351A, 0x137B4);
-            if (!D[3]) { if (!D[2]) break; h = true; continue; }
-            D[5] = D[2];
-            if (!D[5]) continue;
-            if (S32(D[5]) < 0) D[5] = 0u - D[5];
-            uint32_t v = ng_r32(A[5] + 0x4028) + D[5]; ng_w32(A[5] + 0x4028, v);
-            if (S32(v) >= 0 || B(D[6])) h = true;
-        } else {
-            port_call(0x13214, 0x137DE);
-            if (!D[2]) { if (D[3]) { h = false; continue; } break; }
-            D[5] = D[3];
-            if (!D[5]) continue;
-            if (S32(D[5]) < 0) D[5] = 0u - D[5];
-            uint32_t v = ng_r32(A[5] + 0x4028) - D[5]; ng_w32(A[5] + 0x4028, v);
-            if (S32(v) < 0 || B(D[6])) h = false;
-        }
-    }
-end:
-    if (ng_r16(A[5] + 0x4018) == 0x3C) ng_w16(A[5] + 0x4012, ng_r16(A[5] + 0x4012) | 0x200);
-    rts();
-}
 /* $1448C: moves the object A6 ($13968), stores the result at $28(A6) and the contact bits D6 in its flags
  * $15/$5F(A6), the ground class in $6C(A6), and updates its position on the screen. */
 static void obj_move_collide(void)
@@ -1941,16 +2018,42 @@ static void text_string(void)
     rts();
 }
 /* $11E60: the Y pass of a frame, called in the vertical blank. When a new frame is ready ($1946(A5) differs
- * from $1947(A5)) it walks that frame's draw list through the Y pass table and hides the sprites that are left;
- * still the original code from its second instruction on. For the host renderer the columns the Y pass shows
+ * from $1947(A5)) it walks that frame's draw list through the Y pass table and hides the sprites that are left
+ * ($103A6, $10BC8: the original code); carry set if it did. For the host renderer the columns the Y pass shows
  * are the frame's draw list. */
 static void y_pass_frame(void)
 {
     A[5] = 0x108000;
-    bool fresh = ngl_port_render && V8(0x1946) != V8(0x1947);
-    if (fresh) pr_begin();
-    port_tail(0x11E66);
-    if (fresh) pr_end();
+    SETB(D[0], V8(0x1946));
+    if (B(D[0]) == V8(0x1947)) { CPU.c = 0; rts(); return; }
+    if (ngl_port_render) pr_begin();
+    ng_w8(A[5] + 0x1947, B(D[0]));
+    bool down = !(B(D[0]) & 0x80);
+    A[0] = A[5] + (down ? 0x294E : 0x1948);
+    ng_push32(A[6]);
+    A[6] = 0x3C0000;
+    int from = down ? 2 : 0;
+    A[4] = A[5] + 0x3954; ng_w16(A[4] + from + 4, ng_r16(A[4] + from));
+    A[4] = A[5] + 0x395C; ng_w16(A[4] + from + 4, ng_r16(A[4] + from));
+    pass_walk(down, down ? 0xA0E6 : 0xA0A6, down ? 0x11F90 : 0x11ED2);
+    for (int k = 0; k < 2; k++) {                     /* hide the sprites of both areas that are left over */
+        A[4] = A[5] + (k ? 0x395C : 0x3954);
+        SETW(D[0], ng_r16(A[4] + 4)); SETW(D[1], ng_r16(A[4] + 6));
+        if (down) {
+            if (!(S16(W(D[0])) < S16(W(D[1])))) SETW(D[0], W(D[1]));
+            SETW(D[1], -(ng_r16(A[4]) - W(D[0])));
+            port_call(0x10BC8, k ? 0x11FD0 : 0x11FB2);
+        } else {
+            if (!(S16(W(D[0])) > S16(W(D[1])))) SETW(D[0], W(D[1]));
+            SETW(D[1], ng_r16(A[4] + 2) - W(D[0]));
+            port_call(0x103A6, k ? 0x11F14 : 0x11EF6);
+        }
+    }
+    A[6] = ng_pop32();
+    map_bank_home();
+    CPU.c = 1;
+    if (ngl_port_render) pr_end();
+    rts();
 }
 static void render_frame_start(void) { pr_frame_start(); }
 
@@ -1972,6 +2075,7 @@ static const PortRoutine routines[] = {
     { 0x00A03E, piece_queue,   "piece_queue",   PORT_IGN_STACK },
     { 0x004364, anim_piece,    "anim_piece",    PORT_IGN_STACK },
     { 0x00427E, anim_run,      "anim_run",      PORT_IGN_STACK },
+    { 0x00427A, anim_run_obj,  "anim_run (object)", PORT_IGN_STACK },   /* where most calls arrive */
     { 0x00A106, tile_pass_up,    "tile_pass_up",    TILE_PASS_IGN },
     { 0x00A3A0, tile_pass_up_h,  "tile_pass_up_h",  TILE_PASS_IGN },
     { 0x00A63C, tile_pass_up_v,  "tile_pass_up_v",  TILE_PASS_IGN },
@@ -2006,7 +2110,7 @@ static const PortRoutine routines[] = {
     { 0x00ED00, y_pass_dn_h,  "y_pass_dn_h",  TILE_PASS_IGN },
     { 0x00EFB4, y_pass_dn_v,  "y_pass_dn_v",  TILE_PASS_IGN },
     { 0x00F274, y_pass_dn_hv, "y_pass_dn_hv", TILE_PASS_IGN },
-    { 0x011E60, y_pass_frame, "y_pass_frame", PORT_IGN_STACK },
+    { 0x011E60, y_pass_frame, "y_pass_frame", TILE_PASS_IGN | PORT_IGN_STACK },
     /* the scaled variants: the upper halves of the four jump tables */
     { 0x00A096, tile_pass_up_s, "tile_pass_up scaled (table)", TILE_PASS_IGN },
     { 0x00A09A, tile_pass_up_h_s, "tile_pass_up_h scaled (table)", TILE_PASS_IGN },
@@ -2033,7 +2137,6 @@ static const PortRoutine routines[] = {
     { 0x004C24, hit_enter,      "hit_enter",      PORT_IGN_FLAGS | PORT_IGN_STACK },
     { 0x0049E8, hit_query,      "hit_query",      PORT_IGN_FLAGS | PORT_IGN_STACK },
     { 0x011CFE, tile_pass_frame, "tile_pass_frame", TILE_PASS_IGN | PORT_IGN_STACK },   /* the passes leave other data registers */
-    { 0x013776, ground_move,    "ground_move",    PORT_IGN_FLAGS | PORT_IGN_STACK },
     { 0x01448C, obj_move_collide, "obj_move_collide", PORT_IGN_FLAGS | PORT_IGN_STACK },
     { 0x019E40, list_count_kinds, "list_count_kinds", PORT_IGN_FLAGS },
     { 0x01AC3C, obj_advance,    "obj_advance",    0 },
