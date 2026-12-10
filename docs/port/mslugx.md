@@ -233,13 +233,20 @@ their colours in buffers of 32 bytes at `-$706(A5)`); a slot with bit 7 of `$0F`
 (`$200000` + number * 32), through a fade (`$5978`, `$59FE`) or a blend of two palettes (`$5EA0`, `$62AE`).
 Nearly all of its 7 % is the loop over the 256 slots.
 
-Native as `pal_manage` (the fade step and the loop over the slots; the four loaders are called in the original
-code).
+Native as `pal_manage` (the fade step and the loop over the slots) and `pal_plain`, `pal_faded`, `pal_blend`,
+`pal_blend_faded` (the four loaders: 15 colours each through the conversion table around `$224000`).
+
+Hit boxes: `$004C24` (`hit_enter`) enters an object's boxes into one of two tables of 64 objects (a bit per
+object for every 32-pixel column and row), `$0049E8` (`hit_query`) finds the objects of the other table that
+share a column and a row with a box and has `$4762` test each. Both native; not reached by any run: the debug
+display of the boxes and objects 32-63 of a table in `hit_query`.
+
+`$011CFE` is native as `tile_pass_frame` (the wait for the Y pass falls back to the original code).
 
 `$011CFE` drives the tile pass once per tick: it sorts the draw list (`$0113EA`, 6 %, native as `draw_sort`: two
 counting passes over bytes 3 and 2 of the 4-byte entries) and calls the table for every piece. With these
-two the native routines are about 56 % of the work in the whole run by the profile's shares (not measured
-again). `$011E60` does the same for the Y pass in the vertical blank.
+two, the palette loaders, the hit boxes and the driver the native routines are about 63 % of the work in the
+whole run by the profile's shares (not measured again; without the main loop's waiting work about 67 %). `$011E60` does the same for the Y pass in the vertical blank.
 
 ### Host renderer (`--port-render`)
 
@@ -277,9 +284,11 @@ ground class), `$401C`-`$4022` limits, `$69CC` vertical offset.
 
 ## Open points
 
-- Next candidates by work: `$0038EC` (6 %, not read yet), the palette loaders `$59FE`/`$5978`/`$5EA0`/`$62AE`
-  that `pal_manage` still calls in the original code; the other animation commands; the rest of the
-  background (`$0C748E`, `$0C6BDE`).
+- `$0038EC` (6 % in the profile) is the main loop: its share is the work it does while waiting (`$39BA`), which
+  the untimed mode leaves out. Not a candidate.
+- What is left is a long tail: no routine above about 1 % of the work. Next by work: `$013776`, `$03CF9A` (text
+  layer), `$01448C`, `$008512` (palette copy in the vertical blank), `$019E40`, `$0C6F9E`; the other animation
+  commands; the rest of the background (`$0C748E`, `$0C6BDE`); `$4762` (the box test `hit_query` calls).
 - The main wait loop stirs the random number, so untimed mode draws other random numbers than the hardware.
 - The test run only covers the start of mission 1 and the attract demos. Four save states of mission 2 (the
   pyramid and its boss, arcade mode) passed all checks as well: `tools/port_test.py --state slot.state --mvs`.

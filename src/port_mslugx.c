@@ -1159,6 +1159,89 @@ static void draw_sort(void)
     A[3] = cnt; A[4] = p;
     rts();
 }
+/* The four palette loaders: 15 colours (the first word is skipped) from A0 to the buffer at A4, each through
+ * the table of words around A3 = $224000 (bank ROM) that turns the game's 5-5-5 colour into the hardware's.
+ *   $5978 plain            $59FE with the fade levels $191A/$191C/$191E(A5) added to the three parts, 0..31
+ *   $5EA0 blend of the palettes A0 and A1 by D0.w (0 = A0 only, 31 and above = A1 only; the steps come from
+ *         the table of signed bytes at $51D8, 64 per factor)          $62AE the same with the fade */
+#define SXW(r) ((uint32_t)(int32_t)S16(W(r)))
+static void pal_store(uint32_t idx) { ng_w16(A[4], ng_r16(A[3] + (uint32_t)(int32_t)S16(idx))); A[4] += 2; }
+static void fade_clamp(uint32_t *r, uint32_t level_at)
+{
+    uint8_t b = (uint8_t)(B(*r) + ng_r8(level_at));
+    if (b & 0x80) b = 0;
+    SETB(D[4], b >= 0x1F ? 0xFF : 0);
+    if (b >= 0x1F) b = 0x1F;
+    SETB(*r, b);
+}
+static void pal_plain_body(void)
+{
+    D[7] = A[4];
+    A[4] += 2; A[0] += 2;
+    for (int i = 0; i < 15; i++) {
+        SETW(D[0], ng_r16(A[0]) * 2); A[0] += 2;
+        pal_store(W(D[0]));
+    }
+    A[4] = D[7];
+}
+static void pal_faded_body(void)
+{
+    D[7] = 0x1F; D[6] = A[4];
+    A[4] += 2; A[0] += 2;
+    for (int i = 0; i < 15; i++) {
+        uint16_t c = ng_r16(A[0]); A[0] += 2;
+        SETW(D[2], c & 0x1F); SETW(D[1], (c >> 5) & 0x1F); SETW(D[0], (c >> 10) & 0x1F);
+        fade_clamp(&D[0], A[5] + 0x191A);
+        fade_clamp(&D[1], A[5] + 0x191C);
+        fade_clamp(&D[2], A[5] + 0x191E);
+        SETW(D[0], (W(D[0]) << 10 | B(D[1]) << 5 | B(D[2])) * 2);
+        pal_store(W(D[0]));
+    }
+    A[4] = D[6];
+}
+static void pal_blend_body(bool fade)
+{
+    if (W(D[0])) {
+        uint32_t t = A[0]; A[0] = A[1]; A[1] = t;
+        D[7] = 0x1F;
+    }
+    if (!W(D[0]) || W(D[0]) >= 0x1F) { if (fade) pal_faded_body(); else pal_plain_body(); return; }
+    D[6] = A[4]; D[5] = A[2];
+    SETW(D[0], W(D[0]) << 6);
+    A[2] = 0x51D8 + SXW(D[0]);
+    A[4] += 2; A[0] += 2; A[1] += 2;
+    for (int i = 0; i < 15; i++) {
+        SETW(D[0], ng_r16(A[1])); A[1] += 2;
+        SETW(D[1], ng_r16(A[0])); A[0] += 2;
+        SETW(D[4], W(D[0]) & 0x1F);
+        SETW(D[3], (W(D[1]) & 0x1F) - W(D[4]));
+        SETB(D[3], ng_r8(A[2] + SXW(D[3])));
+        SETW(D[3], W(D[3]) + W(D[4]));
+        SETW(D[0], W(D[0]) >> 5); SETW(D[1], W(D[1]) >> 5);
+        SETW(D[4], W(D[0]) & 0x1F);
+        SETW(D[2], (W(D[1]) & 0x1F) - W(D[4]));
+        SETB(D[2], ng_r8(A[2] + SXW(D[2])));
+        SETW(D[2], W(D[2]) + W(D[4]));
+        SETW(D[0], W(D[0]) >> 5); SETW(D[1], W(D[1]) >> 5);
+        SETW(D[1], W(D[1]) - W(D[0]));
+        SETB(D[1], ng_r8(A[2] + SXW(D[1])));
+        SETW(D[1], W(D[1]) + W(D[0]));
+        if (fade) {
+            fade_clamp(&D[1], A[5] + 0x191A);
+            fade_clamp(&D[2], A[5] + 0x191C);
+            fade_clamp(&D[3], A[5] + 0x191E);
+        }
+        SETW(D[1], W(D[1]) << 5); SETB(D[1], B(D[1]) | B(D[2]));
+        SETW(D[1], W(D[1]) << 5); SETB(D[1], B(D[1]) | B(D[3]));
+        SETW(D[1], W(D[1]) * 2);
+        pal_store(W(D[1]));
+    }
+    A[2] = D[5]; A[4] = D[6];
+}
+static void pal_plain(void) { pal_plain_body(); rts(); }
+static void pal_faded(void) { pal_faded_body(); rts(); }
+static void pal_blend(void) { pal_blend_body(false); rts(); }
+static void pal_blend_faded(void) { pal_blend_body(true); rts(); }
 /* $698C: palette manager, once per tick. 256 palette slots of 16 bytes at -$1716(A5) ($0A/$0C palette
  * numbers, $0E blend factor, $0F flags: bit 7 = load, bit 1 = not faded), their colours in 32 bytes each from
  * -$706(A5), first word $8000 = to be copied to the palette RAM. A running fade ($192C(A5) steps left, its
@@ -1467,6 +1550,234 @@ static void bg_place(void)
     }
     rts();
 }
+/* ---- hit boxes ----
+ * Two tables (A4: -$1C1C(A5) and -$1A6A(A5), chosen by the sign of -$1C1E(A5)) hold up to 64 objects each:
+ * $000 a long per object, $100 their count, $102 and $162 a bit per object for every 32-pixel column and row
+ * its boxes touch (8 bytes = 64 objects per column/row), $1A2/$1AA the objects of the two box kinds. */
+static void bit_set(uint32_t a, unsigned bit) { ng_w8(a, ng_r8(a) | (uint8_t)(1u << (bit & 7))); }
+/* a box D0/D1 (x, y) D2/D3 (width, height) cut to the area the tables cover; then D0/D1 = first column/row
+   times 8, D2/D3 = further columns/rows. false = outside. */
+static bool hit_clip(void)
+{
+    int r;
+    r = S16(W(D[0])) + 0x20; SETW(D[0], r);
+    if (r < 0) { r = S16(W(D[2])) + S16(W(D[0])); SETW(D[2], r); if (r < 0) return false; SETW(D[0], 0); }
+    SETW(D[4], 0x17F);
+    if (S16(W(D[0])) > 0x17F) return false;
+    SETW(D[2], W(D[2]) + W(D[0]));
+    if (S16(W(D[2])) > 0x17F) SETW(D[2], 0x17F);
+    SETW(D[2], W(D[2]) - W(D[0]));
+    if (!W(D[2])) return false;
+    r = S16(W(D[1])) - 0x108; SETW(D[1], r);
+    if (r < 0) { r = S16(W(D[3])) + S16(W(D[1])); SETW(D[3], r); if (r < 0) return false; SETW(D[1], 0); }
+    SETW(D[4], 0xEF);
+    if (S16(W(D[1])) > 0xEF) return false;
+    SETW(D[3], W(D[3]) + W(D[1]));
+    if (S16(W(D[3])) > 0xEF) SETW(D[3], 0xEF);
+    SETW(D[3], W(D[3]) - W(D[1]));
+    if (!W(D[3])) return false;
+    SETW(D[2], W(D[2]) + W(D[0])); SETW(D[3], W(D[3]) + W(D[1]));
+    SETW(D[0], W(D[0]) >> 5); SETW(D[1], W(D[1]) >> 5); SETW(D[2], W(D[2]) >> 5); SETW(D[3], W(D[3]) >> 5);
+    SETW(D[2], W(D[2]) - W(D[0])); SETW(D[3], W(D[3]) - W(D[1]));
+    SETW(D[0], W(D[0]) << 3); SETW(D[1], W(D[1]) << 3);
+    return true;
+}
+/* the box's position on the screen: mirrored by the object's flags $15(A6), plus its position $3C/$40(A6) */
+static void hit_place(void)
+{
+    if (ng_r8(A[6] + 0x15) & 1) SETW(D[0], -(W(D[0]) + W(D[2])));
+    SETW(D[0], W(D[0]) + ng_r16(A[6] + 0x3C));
+    if (ng_r8(A[6] + 0x15) & 2) SETW(D[1], -(W(D[1]) + W(D[3])));
+    SETW(D[1], W(D[1]) + ng_r16(A[6] + 0x40));
+}
+/* $4C24: enters the object A6 with the boxes of its list $50(A6) (byte 1: kinds; then x, y, w, h words up to
+ * $8000) into its table, and its number into $58/$59(A6) (-1 = none).
+ *   out D2/D3 = twice the bytes $5C/$5D(A6) and carry set if $5A(A6) is set (the object was hit) */
+static void hit_enter(void)
+{
+    A[3] = ng_r32(A[6] + 0x50);
+    if (!A[3]) goto tail;
+    port_call(0x4BAC, 0x4C34);
+    if (CPU.c) goto tail;
+    A[4] = A[5] - 0x1C1C;
+    if (ng_r8(A[5] - 0x1C1E) & 0x80) A[4] = A[5] - 0x1A6A;
+    SETW(D[7], ng_r16(A[4] + 0x100));
+    if (W(D[7]) >= 0x40) goto tail;
+    SETW(D[6], W(D[7]) * 4);
+    A[2] = A[4] + SXW(D[6]);
+    SETW(D[6], (W(D[7]) >> 3) & 7);
+    SETW(D[7], ~W(D[7]) & 7);
+    D[5] = ng_r8(A[3] + 1);
+    A[3] += 2;
+    for (;;) {
+        SETW(D[0], ng_r16(A[3])); A[3] += 2;
+        if (W(D[0]) == 0x8000) break;
+        SETW(D[1], ng_r16(A[3])); SETW(D[2], ng_r16(A[3] + 2)); SETW(D[3], ng_r16(A[3] + 4)); A[3] += 6;
+        hit_place();
+        if (!hit_clip()) continue;
+        SETW(D[0], W(D[0]) + W(D[6])); SETW(D[1], W(D[1]) + W(D[6]));
+        A[1] = A[4] + 0x102 + SXW(D[0]);
+        do { bit_set(A[1], D[7]); A[1] += 8; SETW(D[2], W(D[2]) - 1); } while (W(D[2]) != 0xFFFF);
+        A[1] = A[4] + 0x162 + SXW(D[1]);
+        do { bit_set(A[1], D[7]); A[1] += 8; SETW(D[3], W(D[3]) - 1); } while (W(D[3]) != 0xFFFF);
+        SETW(D[5], W(D[5]) | 0x8000);
+        if (ng_r8(0x10F000) & 0x40) {                 /* debug display of the box */
+            PORT_UNTESTED("mslugx hit_enter: box display");
+            uint32_t keep[13];
+            for (int i = 0; i < 8; i++) keep[i] = D[i];
+            for (int i = 0; i < 5; i++) keep[8 + i] = A[i];
+            A[7] -= 52;
+            for (int i = 0; i < 13; i++) ng_w32(A[7] + 4 * i, keep[i]);
+            A[0] = A[3] - 8;
+            port_call(0x4DD4, 0x4D56);
+            for (int i = 0; i < 8; i++) D[i] = ng_r32(A[7] + 4 * i);
+            for (int i = 0; i < 5; i++) A[i] = ng_r32(A[7] + 32 + 4 * i);
+            A[7] += 52;
+        }
+    }
+    A[3] = A[6] + 0x58;
+    if (ng_r8(A[5] - 0x1C1E) & 0x80) A[3] += 1;
+    D[0] = 0xFFFFFFFFu;
+    if (W(D[5]) & 0x8000) {
+        if (D[5] & 1) { A[1] = A[4] + 0x1A2; bit_set(A[1] + SXW(D[6]), D[7]); }
+        if (D[5] & 2) { A[1] = A[4] + 0x1AA; bit_set(A[1] + SXW(D[6]), D[7]); }
+        ng_w32(A[2], A[6]);
+        SETW(D[0], ng_r16(A[4] + 0x100));
+        ng_w16(A[4] + 0x100, W(D[0]) + 1);
+    }
+    ng_w8(A[3], B(D[0]));
+tail:
+    D[2] = 0; D[3] = 0;
+    SETB(D[0], ng_r8(A[6] + 0x5A));
+    if (B(D[0])) {
+        SETW(D[2], (int8_t)ng_r8(A[6] + 0x5C) * 2);
+        SETW(D[3], (int8_t)ng_r8(A[6] + 0x5D));
+        SETW(D[3], ng_add16(W(D[3]), W(D[3])));
+        CPU.c = 1;
+    } else { CPU.n = 0; CPU.z = 1; CPU.v = 0; CPU.c = 0; }
+    rts();
+}
+/* one word of object bits (D7.w or D6.w, object number from D2 upwards): $4762 for every object in it */
+static void hit_each(uint32_t *bits, uint32_t ret)
+{
+    while (W(*bits)) {
+        if (W(*bits) & 0x8000) port_call(0x4762, ret);
+        SETW(D[2], W(D[2]) + 1);
+        SETW(*bits, W(*bits) * 2);
+    }
+}
+/* $49E8: looks in the other table for objects that share a column and a row with the box at A0 (x, y, w, h
+ * words, mirrored and placed like the object A6), and has $4762 test every one of them against the kinds
+ * listed from $0A(A0) (longs up to a negative one).
+ *   out D0.w = -$18AC(A5), A0 = -$182A(A5), A1 = -$1824(A5): what $4762 found (0 = nothing) */
+static void hit_query(void)
+{
+    if (ng_r8(0x10F000) & 0x20) {
+        PORT_UNTESTED("mslugx hit_query: box display");
+        ng_push32(A[0]); port_call(0x4DCA, 0x49FA); A[0] = ng_pop32();
+    }
+    A[4] = A[5] - 0x1C1C;
+    if (!(ng_r8(A[5] - 0x1C1E) & 0x80)) A[4] = A[5] - 0x1A6A;
+    D[7] = 0;
+    ng_w16(A[5] - 0x18AC, 0); ng_w32(A[5] - 0x182A, 0); ng_w16(A[5] - 0x1826, 0); ng_w32(A[5] - 0x1824, 0);
+    ng_w16(A[5] - 0x1820, 0xFFFF);
+    for (int i = 0; i < 4; i++) D[i] = (uint32_t)(int32_t)S16(ng_r16(A[0] + 2 * i));
+    hit_place();
+    SETW(D[6], W(D[1])); SWAP(D[6]); SETW(D[6], W(D[0]));
+    SETW(D[5], W(D[3])); SWAP(D[5]); SETW(D[5], W(D[2]));
+    if (!hit_clip()) {
+        D[0] = 0; A[0] = 0; A[1] = 0;
+        CPU.n = 0; CPU.z = 1; CPU.v = 0; CPU.c = 0;
+        rts();
+        return;
+    }
+    D[4] = D[6];
+    A[2] = A[4] + 0x102; A[1] = A[2] + SXW(D[0]);
+    D[7] = 0; D[6] = 0;
+    do { D[7] |= ng_r32(A[1]); D[6] |= ng_r32(A[1] + 4); A[1] += 8; SETW(D[2], W(D[2]) - 1); } while (W(D[2]) != 0xFFFF);
+    ng_w32(A[5] - 0x18B8, D[6]); ng_w32(A[5] - 0x18B4, D[7]);
+    D[7] |= D[6];
+    if (!D[7]) goto done;
+    A[2] = A[4] + 0x162; A[1] = A[2] + SXW(D[1]);
+    D[7] = 0;                                         /* D6 keeps the columns' bits, as in the original */
+    do { D[7] |= ng_r32(A[1]); D[6] |= ng_r32(A[1] + 4); A[1] += 8; SETW(D[3], W(D[3]) - 1); } while (W(D[3]) != 0xFFFF);
+    ng_w32(A[5] - 0x18B8, ng_r32(A[5] - 0x18B8) & D[6]);
+    ng_w32(A[5] - 0x18B4, ng_r32(A[5] - 0x18B4) & D[7]);
+    D[7] |= D[6];
+    if (!D[7]) goto done;
+    A[3] = A[0] + 0xA;
+    for (;;) {
+        D[3] = ng_r32(A[3]); A[3] += 4;
+        if (D[3] & 0x80000000u) break;
+        D[6] = ng_r32(A[5] - 0x18B8); D[7] = ng_r32(A[5] - 0x18B4);
+        A[2] = A[4] + ((D[3] >> 16) ? 0x1AA : 0x1A2);
+        D[7] &= ng_r32(A[2]); D[6] &= ng_r32(A[2] + 4); A[2] += 8;
+        if (D[7]) {
+            D[2] = 0x10;
+            hit_each(&D[7], 0x4B44);
+            SWAP(D[7]);
+            D[2] = 0;
+            hit_each(&D[7], 0x4B5C);
+        }
+        if (!D[6]) continue;
+        PORT_UNTESTED("mslugx hit_query: objects 32-63");
+        D[2] = 0x30;
+        hit_each(&D[6], 0x4B76);
+        SWAP(D[6]);
+        D[2] = 0x20;
+        hit_each(&D[6], 0x4B8C);
+    }
+done:
+    SETW(D[0], ng_logic16(ng_r16(A[5] - 0x18AC)));
+    A[0] = ng_r32(A[5] - 0x182A); A[1] = ng_r32(A[5] - 0x1824);
+    rts();
+}
+/* $11CFE: the tile pass of a tick. The two draw lists (at $1948(A5) and $294E(A5), end pointer at $400, used
+ * in turn: $1946(A5)) are sorted and every piece goes through the jump table: the first list upwards from
+ * the start of the sprite areas ($A086), the second downwards from their ends ($A0C6). */
+static void tile_pass_frame(void)
+{
+    A[5] = 0x108000;
+    SETB(D[0], V8(0x1946));
+    if (B(D[0]) != V8(0x1947)) { port_tail(0x11D08); return; }   /* waits for the Y pass: the original does */
+    bool down = B(D[0]) & 0x80;
+    A[0] = A[5] + (down ? 0x294E : 0x1948);
+    A[1] = A[0];
+    A[2] = ng_r32(A[0] + 0x400);
+    if (A[1] < A[2]) {
+        port_call(0x113EA, down ? 0x11DB4 : 0x11D28);
+        ng_push32(A[6]);
+        A[6] = 0x3C0000;
+        int from = down ? 2 : 0;
+        A[4] = A[5] + 0x3954; ng_w16(A[4] + from + 4, ng_r16(A[4] + from));
+        A[4] = A[5] + 0x395C; ng_w16(A[4] + from + 4, ng_r16(A[4] + from));
+        A[1] = down ? ng_r32(A[0] + 0x400) : A[0];
+        while (down ? A[0] < A[1] : A[1] < ng_r32(A[0] + 0x400)) {
+            if (down) A[1] -= 4;
+            SETW(D[7], ng_r16(A[1]));
+            if (!down) A[1] += 4;
+            A[2] = A[0] + SXW(D[7]);
+            SETW(D[1], ng_r16(A[2] + 6));
+            A[4] = A[5] + 0x3954;
+            if (D[1] & 4) { D[1] &= ~4u; A[4] = A[5] + 0x395C; }
+            SETB(D[7], ng_r16(A[2] + 4) != 0xFFFF ? 0xFF : 0);
+            SETW(D[7], W(D[7]) & 4);
+            SETB(D[7], B(D[7]) | B(D[1]));
+            SETW(D[7], W(D[7]) * 4);
+            A[3] = down ? 0xA0C6 : 0xA086;
+            port_call(A[3] + SXW(D[7]), down ? 0x11E0E : 0x11D7C);
+        }
+        A[6] = ng_pop32();
+        map_bank_home();
+    }
+    A[0] = A[5] + 0x1948;
+    uint8_t f = (uint8_t)~V8(0x1946);
+    ng_w8(A[5] + 0x1946, f);
+    if (f & 0x80) A[0] = A[5] + 0x294E;
+    ng_w32(A[0] + 0x400, A[0]);
+    ng_w16(A[0] + 0x1004, 0x1004);
+    rts();
+}
 /* $11E60: the Y pass of a frame, called in the vertical blank. When a new frame is ready ($1946(A5) differs
  * from $1947(A5)) it walks that frame's draw list through the Y pass table and hides the sprites that are left;
  * still the original code from its second instruction on. For the host renderer the columns the Y pass shows
@@ -1553,6 +1864,13 @@ static const PortRoutine routines[] = {
     { 0x00A102, y_pass_dn_hv_s, "y_pass_dn_hv scaled (table)", TILE_PASS_IGN },
     { 0x0113EA, draw_sort,      "draw_sort",      PORT_IGN_FLAGS },
     { 0x00698C, pal_manage,     "pal_manage",     PORT_IGN_FLAGS },
+    { 0x005978, pal_plain,      "pal_plain",      PORT_IGN_FLAGS },
+    { 0x0059FE, pal_faded,      "pal_faded",      PORT_IGN_FLAGS },
+    { 0x005EA0, pal_blend,      "pal_blend",      PORT_IGN_FLAGS },
+    { 0x0062AE, pal_blend_faded, "pal_blend_faded", PORT_IGN_FLAGS },
+    { 0x004C24, hit_enter,      "hit_enter",      PORT_IGN_FLAGS | PORT_IGN_STACK },
+    { 0x0049E8, hit_query,      "hit_query",      PORT_IGN_FLAGS | PORT_IGN_STACK },
+    { 0x011CFE, tile_pass_frame, "tile_pass_frame", TILE_PASS_IGN | PORT_IGN_STACK },   /* the passes leave other data registers */
     /* background */
     { 0x0C714E, bg_load,        "bg_load",        PORT_IGN_FLAGS },
     { 0x0C70FC, bg_load_window, "bg_load_window", PORT_IGN_FLAGS },
