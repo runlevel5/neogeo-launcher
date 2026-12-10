@@ -268,6 +268,15 @@ line, 1,108 lines in 80 frames above the limit. With the limit the picture is th
 into); the game state is the same in every frame. Without the untimed mode more single frames differ (131),
 where a late Y pass changes sprites while the picture is being drawn.
 
+The frames that still differ with the limit, looked into (4 in the test run now: 5194, 7798, 9621, 12225,
+all in the attract mode's blueprint screens, each a single frame with identical frames before and after):
+the page of the blueprint changes, and for one frame the chip shows the new page half built - the upper part
+drawn, the lower part and the cursor missing - while the host renderer shows it whole. That is the split
+described above: the tile pass ran out of its share of sprites for that frame, the Y pass writes the rest of
+the columns in the next vertical blank, and the chip shows them a frame late. The renderer draws the frame's
+whole list at once. So the difference is the game's own one-frame tearing on the chip, not an error of the
+renderer; the comparison allows for it (fewer than 0.5 % of the frames).
+
 Still to do (stage 5): scaled pieces in the host renderer (they stay with the chip); the two loops that walk
 the draw list; the routines that hide unused sprites; the background (below), which is still the chip's.
 
@@ -454,6 +463,10 @@ reset, and counts instead of executing. That build has no 68000 instruction hand
 has 1,967) and runs `--port-only` with the same result in every frame as the normal build: test run and four
 save states compared.
 
+Check 8 of `tools/port_test.py` (`--no-interpreter <build folder>`) runs it beside the normal build. The whole
+test set with it: fifteen results per run, all passing on the test run and the twenty-four save states, with
+the calls as C calls.
+
 What that build cannot do: run a game without lifted code, the interpreter comparisons (check 1 of the
 test), and code that has no lifted routine - it says so and goes on without executing it.
 
@@ -494,14 +507,26 @@ Limits:
   `$004ED2`, `$0C7CA6`, `$013F82`, `$01945C`; the other animation commands; the rest of the background
   (`$0C748E`, `$0C6BDE`); `$4762` (the box test `hit_query` calls).
 - The main wait loop counts at `$700C(A5)` and runs the cartridge's protection check on every 65th pass; in
-  `--untimed-exact` it makes two passes a frame (see "No loop waits by the clock"). `$700A(A5)`, which the check
-  counts on, is read in other places too (not followed up): whatever depends on it differs from the hardware.
+  `--untimed-exact` it makes two passes a frame (see "No loop waits by the clock"). Followed up what else
+  depends on the two counters: nothing. Every instruction of the lifted code that touches `$700A(A5)` or
+  `$700C(A5)` belongs to a copy of that same check - 461 copies of the block (count, on the carry compare a bit
+  of the table at `$DEDD2` with the protection chip's answer, count `$700A` on) are spread through the
+  program's routines - or to the start-up code at `$3B7C`-`$3C5A` that sets the chip up. No game logic reads
+  them. The rule only changes which of the copies happens to run the check; a failed check is the only way
+  they act on the game (`$35A0`).
 - Test coverage: the test run (start of mission 1, the attract demos) and twenty-four save states in arcade
   mode (`tools/port_test.py --state slot.state --mvs`, 6,000 frames each): four of mission 2, five of mission
   3, four of mission 4, six of mission 5 and five of mission 6 (the last one). All checks (nine with the constructed inputs below) pass on all twenty-five runs. The states of
   missions 3 to 6 reached sixteen paths of native routines no run had covered before; the checker found them
   right, and their markers are gone. Every mission has states now; what they miss is what lies between them (of mission 1, only the
   start).
+- The auto player (`NGL_AUTOPLAY`) only walks right and fires ahead; it reaches the boss of mission 1 and stays
+  there. `NGL_AUTOPLAY2=1` adds a second pattern (half of every 20 seconds it fires upwards while moving left,
+  then right, with more grenades). With it and the arcade mode's continues a run from power-on beats mission
+  1 and 2 and reaches the tower of mission 3 after 60,000 frames (where it stays: the tower has to be climbed),
+  and a run from the save state at the last boss beats it, shows the ending and the credits (about 24,000
+  frames in) and starts over. Both ran with the lifted code alone, 0 instructions interpreted. They are the
+  way to cover mission 1 and the ending in the test without more save states.
 - Constructed inputs (`--port-probe`, check 6 of `tools/port_test.py`) for the paths no run reaches. The game
   runs the original code; at every call of a routine that has a native version, the game's `probe` function
   (end of `port_mslugx.c`) turns the state of the call into an input that takes such a path - a register or a

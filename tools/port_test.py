@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Regression runs for the port work (experimental; src/port.c):
-  port_test.py <set.zip> <game.so> [--frames N] [--state slot.state] [--mvs]
+  port_test.py <set.zip> <game.so> [--frames N] [--state slot.state] [--mvs] [--no-interpreter DIR]
 
 Runs the game headless with the same scripted input several times and checks:
   1. translated = interpreter      the per-frame RAM/VRAM hashes of both runs are identical
@@ -11,6 +11,8 @@ Runs the game headless with the same scripted input several times and checks:
                                    state and picture in every frame as the translated code
   7. --port-only                   (with lift.so) the lifted code alone, without the translation: same game state
                                    and picture in every frame, and no instruction run by the 68000 interpreter
+  8. --no-interpreter DIR          (with lift.so) the launcher built without the 68000 interpreter
+                                   (cmake -DNGL_NO_INTERPRETER=ON, in DIR) gives the same as check 7
   6. --port-probe                  (games with constructed inputs) the paths no run reaches: native routine and
                                    original give the same result from inputs made to take them
 The launcher is taken from NGL_BIN_DIR or build/. Output files go to a temporary folder.
@@ -32,6 +34,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument('set'); ap.add_argument('lib'); ap.add_argument('--frames', type=int, default=14000)
 ap.add_argument('--state', help='start every run from this save state (the auto player takes over at once)')
 ap.add_argument('--mvs', action='store_true', help='arcade mode (a state of the arcade mode needs it)')
+ap.add_argument('--no-interpreter', metavar='DIR', help='folder of a launcher built with -DNGL_NO_INTERPRETER=ON')
 a = ap.parse_args()
 name = os.path.splitext(os.path.basename(a.set))[0]
 if name not in GAMES: sys.exit('no test data for ' + name)
@@ -48,8 +51,8 @@ def result(good, text):
     ok &= bool(good)
     print(('PASS  ' if good else 'FAIL  ') + text)
 
-def run(tag, *opts):
-    cmd = [BIN, a.set, '--no-card', '--headless', str(a.frames)] + g.get('opts', [])
+def run(tag, *opts, binary=None):
+    cmd = [binary or BIN, a.set, '--no-card', '--headless', str(a.frames)] + g.get('opts', [])
     for p in g['press']: cmd += ['--press', p]
     env = dict(os.environ, NGL_AUTOPLAY=str(g['autoplay']), NGL_HASHLOG=os.path.join(tmp, tag + '.hash'),
                NGL_PICLOG=os.path.join(tmp, tag + '.pic'), **({'NGL_STATE_LOAD': a.state} if a.state else {}),
@@ -116,6 +119,14 @@ if os.path.exists(lift):
         result(diff == 0, '--port-only: %s differs from --untimed-exact --port in %d of %d frames' % (what, diff, len(pa) - 1))
     n = [l for l in out.splitlines() if 'run by the 68000 interpreter' in l]
     result(n and ' 0 instruction(s)' in n[0], '--port-only: ' + (n[0].split('loaded: ')[-1] if n else 'no count of interpreted instructions'))
+    if a.no_interpreter:
+        out = run('noi', '--port-only', lift, binary=os.path.join(a.no_interpreter, 'neogeo-launcher'))
+        for ext, what in (('hash', 'game state'), ('pic', 'picture')):
+            pa = open(os.path.join(tmp, 'onl.' + ext)).read().split('\n'); pb = open(os.path.join(tmp, 'noi.' + ext)).read().split('\n')
+            diff = sum(1 for x, y in zip(pa, pb) if x != y) + abs(len(pa) - len(pb))
+            result(diff == 0, 'without the interpreter: %s differs from --port-only in %d of %d frames' % (what, diff, len(pa) - 1))
+        n = [l for l in out.splitlines() if 'run by the 68000 interpreter' in l]
+        result(n and ' 0 instruction(s)' in n[0], 'without the interpreter: ' + (n[0].split('loaded: ')[-1].replace('run by the 68000 interpreter', 'it would have needed') if n else 'no count'))
 out = run('prb', '--recomp', a.lib, '--port-probe')
 tot = [l for l in out.splitlines() if l.startswith('port: constructed inputs:')]
 if tot:

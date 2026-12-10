@@ -918,6 +918,21 @@ int main(int argc, char **argv)
                    a grenade (C) now and then; no START in home mode (it pauses the game) */
                 static long ap = -2;
                 if (ap == -2) { const char *e = getenv("NGL_AUTOPLAY"); ap = e ? atol(e) : -1; }
+                /* NGL_AUTOPLAY2=1: a second pattern for long runs that have to get past bosses - half of every
+                   20 seconds it fires upwards while moving left, then right, and throws more grenades */
+                static int ap2 = -1;
+                if (ap2 < 0) ap2 = getenv("NGL_AUTOPLAY2") != NULL;
+                if (ap >= 0 && (long)ng->frame >= ap && ap2 && ((long)ng->frame - ap) % 1200 >= 600) {
+                    long t = (long)ng->frame - ap;
+                    ng->in_p1 |= (t % 1200 < 900 ? IN_LEFT : IN_RIGHT) | IN_UP;
+                    if (t % 8 < 4) ng->in_p1 |= IN_A;
+                    if (t % 40 < 6) ng->in_p1 |= IN_C;
+                    if (t % 200 < 6) ng->in_p1 |= IN_B;
+                    if (ngl_mvs) {
+                        if (t % 400 < 6) ngl_in_coin |= 1;
+                        if (t % 400 >= 20 && t % 400 < 26) ng->in_status |= ST_P1START;
+                    }
+                } else
                 if (ap >= 0 && (long)ng->frame >= ap) {
                     long t = (long)ng->frame - ap;
                     ng->in_p1 |= IN_RIGHT;
