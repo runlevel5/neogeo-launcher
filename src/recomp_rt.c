@@ -839,8 +839,8 @@ bool recomp_run_until_return(bool hooks)
             ng_cycles += done > 0 ? done : 4;
             pc = m68k_get_reg(NULL, M68K_REG_PC) & 0xFFFFFF;
             a7 = m68k_get_reg(NULL, M68K_REG_A7);
-        } while (!lookup(pc) && !(pc >= 0xC00000 && pc < 0xD00000) && !(pc == ret && a7 == sp0 + 4) &&
-                 !(hooks && ngl_port && port_hooked(pc)) && !ngl_mus_stopped());
+        } while (++n < 4000000 && !lookup(pc) && !(pc >= 0xC00000 && pc < 0xD00000) && !(pc == ret && a7 == sp0 + 4) &&
+                 !(hooks && ngl_port && port_hooked(pc)) && !ngl_mus_stopped());   /* code that never comes back counts too */
         in_musashi = false;
         from_musashi();
     }

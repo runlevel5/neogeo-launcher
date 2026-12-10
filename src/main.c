@@ -614,6 +614,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--port-lift") && i + 1 < argc) { ngl_port = 1; ngl_untimed = 2; port_lift_set(argv[++i]); }
         else if (!strcmp(argv[i], "--port")) ngl_port = 1;
         else if (!strcmp(argv[i], "--port-check")) ngl_port = ngl_port_check = 1;
+        else if (!strcmp(argv[i], "--port-probe")) ngl_port = ngl_port_probe = 1;
         else if (!strcmp(argv[i], "--port-render")) ngl_port = ngl_port_render = 1;
         else if (!strcmp(argv[i], "--port-render-limit")) ngl_port = ngl_port_render = ngl_port_render_limit = 1;
         else if (!strcmp(argv[i], "--learn") && i + 1 < argc) learn_dir = argv[++i];
@@ -832,7 +833,7 @@ int main(int argc, char **argv)
                      switching */
         recomp_on_load("PROM", 0, ng->prom, ng->prom_size < 0x100000 ? ng->prom_size : 0x100000);
     if (cart) {
-        if (ngl_port && !recomp_active()) { port_log("port: native routines need the translated game - off\n"); ngl_port = ngl_port_check = 0; }
+        if (ngl_port && !recomp_active()) { port_log("port: native routines need the translated game - off\n"); ngl_port = ngl_port_check = ngl_port_probe = 0; }
         port_init(ngl_game_name, recomp_hash(ng->prom, ng->prom_size < 0x100000 ? ng->prom_size : 0x100000));
     }
     hle_boot();

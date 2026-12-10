@@ -164,8 +164,8 @@ a ground class), `$012EE2` and `$013204` (move the object at the end of a slope)
 other objects), and the end of `move_collide` from `$013B92`.
 
 The ground steps are checked through `move_collide` (44,552 calls). Paths in them that the test run never
-reached are marked with `PORT_UNTESTED` in the source and report their first use: ground class `$38` and the
-step after it, a new cell while on a slope, a slope class without ground, a step without movement.
+reached are marked with `PORT_UNTESTED` in the source and report their first use (later verified by save
+states or by constructed inputs, see Open points; a new cell while on a slope turned out to be dead code).
 
 By the profile the native routines are about 28 % of the work in the whole run and 40 % in the heaviest
 stretch.
@@ -193,7 +193,8 @@ The eight routines of a table are: plain, mirrored horizontally, mirrored vertic
 scaled. A scaled piece (`$04` width scale, `$05` height scale, 255 = full size) gets narrower columns - the x
 offsets and a running fraction times (scale + 1) / 256 - the chip's zoom values, a height rounded up, and the
 unused tile slots of its sprites cleared. Checked: scaled plain and mirrored horizontally, in both directions
-and both passes; scaled and mirrored vertically never ran in any test (`PORT_UNTESTED`). Frames
+and both passes; scaled and mirrored vertically never ran in any test (compared with constructed inputs
+instead, `PORT_PROBED`). Frames
 alternate between the two sprite areas, so a frame's sprites are prepared while the previous frame is still
 shown, and the Y pass switches over in the vertical blank. The eight unscaled routines of each pass are one
 native routine with three switches; 116,289 calls of the tile pass and 116,227 of the Y pass checked, with the
@@ -405,12 +406,38 @@ Limits:
 - What is left is a long tail: no routine above about 0.5 % of the work. Native from it so far: `obj_move_collide` (`$01448C`), `list_count_kinds` (`$019E40`),
   `obj_advance` (`$01AC3C`), and the text layer: `text_put` (`$03CF9A`), `text_next` (`$03D1B8`, with the
   backslash commands n, c, p, l), `text_string` (`$03D244`). Not reached by any run: the position command and
-  an address outside the layer in the text, bit 7 of the contact
+  an address outside the layer in the text (compared with constructed inputs), bit 7 of the contact
   bits in `obj_move_collide`.
 - Next by work: `$008512` (palette copy in the vertical blank), `$0C6F9E`, `$00469C`, `$0145BC`, `$013CF8`,
   `$004ED2`, `$0C7CA6`, `$013F82`, `$01945C`; the other animation commands; the rest of the background
   (`$0C748E`, `$0C6BDE`); `$4762` (the box test `hit_query` calls).
 - The main wait loop stirs the random number, so untimed mode draws other random numbers than the hardware.
-- The test run only covers the start of mission 1 and the attract demos. Four save states of mission 2 (the
-  pyramid and its boss, arcade mode) passed all checks as well: `tools/port_test.py --state slot.state --mvs`.
-- A state saved with translated code crashes the interpreter when loaded there (also in launcher 0.16).
+- Test coverage: the test run (start of mission 1, the attract demos) and twenty-four save states in arcade
+  mode (`tools/port_test.py --state slot.state --mvs`, 6,000 frames each): four of mission 2, five of mission
+  3, four of mission 4, six of mission 5 and five of mission 6 (the last one). All checks (nine with the constructed inputs below) pass on all twenty-five runs. The states of
+  missions 3 to 6 reached sixteen paths of native routines no run had covered before; the checker found them
+  right, and their markers are gone. Every mission has states now; what they miss is what lies between them (of mission 1, only the
+  start).
+- Constructed inputs (`--port-probe`, check 6 of `tools/port_test.py`) for the paths no run reaches. The game
+  runs the original code; at every call of a routine that has a native version, the game's `probe` function
+  (end of `port_mslugx.c`) turns the state of the call into an input that takes such a path - a register or a
+  RAM byte changed, a text or a map header built below the stack, positions and movements drawn at random, a
+  mirrored routine run on the input of its sibling. Native routine and original run from it and are compared
+  like in the checker, then the state of the real call comes back. Over the twenty-five runs: 17.6 million
+  comparisons, no mismatch left, 26 of the 30 open paths reached (now `PORT_PROBED`: compared, but with inputs
+  the game may never produce). Two errors of the native code came out, both where the original raises trap
+  15: `text_string` gave up at an address past the text layer where the original goes on after the trap, and
+  `platform_register` entered the trap for a slot number above 7 without the flags of the test before it
+  (they end up on the stack). The last four paths - a new cell on a slope or at its end, in both ground steps
+  - are dead code: the distance `$12AD4` / `$12CBA` return always ends inside the 8 pixel cell the position
+  is in (read from the code; 2.6 million random steps never got there either). They keep `PORT_UNTESTED`.
+  An input whose original mostly does not return (the slot number above 7 in arcade mode: the trap, then
+  writes past the slot table) is given up after a few tries; `recomp_run_until_return` had no limit for code
+  that stays in the interpreter and now has one.
+- Save states held addresses of the process that saved them (the interpreter's context is stored as a block,
+  with its table and callback pointers). Loading one crashed as soon as the interpreter ran an instruction:
+  always in an interpreter run, and in a translated run at the first code the translation does not cover.
+  `savestate.c` now sets those pointers again after loading; states load in the interpreter, and the test
+  compares translated code and interpreter from a state too.
+- `platform_grid_enter` left the 68000's flags to chance; two of the later states showed it through
+  `platform_register` (X flag). It computes them now and is checked with flags.

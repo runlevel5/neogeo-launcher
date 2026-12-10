@@ -180,6 +180,12 @@ void port_untested(const char *what)
     port_log("port: first use of a path no test run has covered: %s (frame %llu)\n", what, (unsigned long long)ng->frame);
 }
 
+void port_probed(const char *what)
+{
+    port_log("port: first use in a real run of a path only compared with constructed inputs: %s (frame %llu)\n", what,
+             (unsigned long long)ng->frame);
+}
+
 #define WRAM 0x100000u
 #define WRAM_SIZE 0x10000u
 static uint8_t ram0[WRAM_SIZE], ramn[WRAM_SIZE];
@@ -205,9 +211,127 @@ static void report(const PortRoutine *r, const ng_cpu_t *n, const ng_cpu_t *o, u
     }
 }
 
+/* ---------- constructed inputs (--port-probe) ----------
+ * Paths of a native routine that no test run reaches cannot be checked by --port-check. Here the game runs the
+ * original code, and at every call of a routine that has a native version the game's probe function changes
+ * registers and RAM into an input that takes such a path; native routine and original run from it and are
+ * compared like in the checker, and the state of the real call comes back. The markers PORT_UNTESTED and
+ * PORT_PROBED count the comparisons their paths took part in. */
+int ngl_port_probe, ngl_port_probing;
+static uint32_t rnd_state = 0x2545F491u;
+uint32_t port_rnd(void) { rnd_state ^= rnd_state << 13; rnd_state ^= rnd_state >> 17; rnd_state ^= rnd_state << 5; return rnd_state; }
+typedef struct { const char *what; uint64_t same, differ, none; } Mark;
+static Mark marks[96]; static int nmarks;
+static Mark *cur[16]; static int ncur;
+static uint64_t probe_same, probe_differ, probe_none;
+
+void port_probe_mark(const char *what)
+{
+    Mark *m = NULL;
+    for (int i = 0; i < nmarks && !m; i++) if (marks[i].what == what || !strcmp(marks[i].what, what)) m = &marks[i];
+    if (!m) { if (nmarks == 96) return; m = &marks[nmarks++]; m->what = what; }
+    for (int i = 0; i < ncur; i++) if (cur[i] == m) return;
+    if (ncur < 16) cur[ncur++] = m;
+}
+
+static void probe(uint32_t pc)
+{
+    static uint8_t ramp[WRAM_SIZE];
+    for (int v = 0; ; v++) {
+        ng_cpu_t p0 = CPU; uint32_t hi0 = ng_pc_hi; int64_t c0 = ng_cycles; uint64_t i0 = ng_icount;
+        uint32_t bank0 = ng->prom_bank, base0 = ng->prom_bank_base;
+#define PROBE_BACK() do { CPU = s0; ng_pc_hi = hi0; ng_cycles = c0; ng_icount = i0; \
+                          if (ng->prom_bank_base != base0) { ng->prom_bank = bank0; cart_set_bank_base(base0); } } while (0)
+        if (v == 0) {                             /* variant -1 only asks whether there are any */
+            if (!game->probe(pc, -1)) return;
+            memcpy(ramp, ngl_ram + WRAM, WRAM_SIZE);
+        }
+        /* an input that mostly ends in code that does not return (an error trap, say) costs millions of
+           instructions every time: given up after a few */
+        static uint32_t gave_up[64]; static int ngave;
+        static struct { uint32_t key; uint32_t none, done; } tries[256];
+        uint32_t key = pc << 4 | (uint32_t)(v & 15), slot = (pc >> 1 ^ (uint32_t)v * 131) & 255;
+        if (tries[slot].key != key) { tries[slot].key = key; tries[slot].none = tries[slot].done = 0; }
+        bool skip = tries[slot].none > 8 + tries[slot].done / 16;
+        if (skip) {
+            bool said = false;
+            for (int i = 0; i < ngave; i++) said |= gave_up[i] == key;
+            if (!said && ngave < 64) {
+                gave_up[ngave++] = key;
+                port_log("port: constructed input %d at $%06x mostly does not return - given up (frame %llu)\n", v, pc,
+                         (unsigned long long)ng->frame);
+            }
+        }
+        uint32_t target = game->probe(pc, v);
+        if (!target) return;
+        if (skip) target = 0xFFFFFF;                  /* no routine: only puts the state back */
+        const PortRoutine *r = target < 0x100000 && hook_idx[target >> 1] ? &game->routines[hook_idx[target >> 1] - 1] : NULL;
+        if (r) {
+            CPU.pc = target;
+            ng_cpu_t s0 = CPU;
+            memcpy(ram0, ngl_ram + WRAM, WRAM_SIZE);
+            depth++; ngl_port_probing = 1; ncur = 0;
+            ngl_verify = 1; ngl_port_bank_through = 1; recomp_io_reset();
+            r->fn();
+            const void *log; size_t bytes;
+            int nw = recomp_io_writes(&log, &bytes), nw2 = -1;
+            static uint8_t iolog_n[65536 * 12]; size_t bytes_n = bytes;
+            if (nw > 0 && bytes <= sizeof iolog_n) memcpy(iolog_n, log, bytes);
+            ng_cpu_t sn = CPU;
+            memcpy(ramn, ngl_ram + WRAM, WRAM_SIZE);
+            memcpy(ngl_ram + WRAM, ram0, WRAM_SIZE);
+            PROBE_BACK();
+            bool ok = false;
+            if (nw >= 0) {
+                recomp_io_reset();
+                in_reference = true;
+                ok = recomp_run_until_return(false);
+                in_reference = false;
+                nw2 = recomp_io_writes(&log, &bytes);
+            }
+            ngl_verify = 0; ngl_port_bank_through = 0; ngl_port_probing = 0; depth--;
+            CPU.pc &= 0xFFFFFF;
+            int res;
+            if (nw < 0 || nw2 < 0 || !ok) res = -1;
+            else {
+                uint32_t sp_hi = CPU.a[7] & 0xFFFFFF, sp_lo = sp_hi > WRAM + 0x400 ? sp_hi - 0x400 : WRAM;
+                bool bad = ((sn.pc ^ CPU.pc) & 0xFFFFFF) != 0;
+                for (int i = 0; i < 8; i++) {
+                    if (sn.d[i] != CPU.d[i] && !(r->ignore & PORT_IGN_D(i))) bad = true;
+                    if (sn.a[i] != CPU.a[i] && !(r->ignore & PORT_IGN_A(i))) bad = true;
+                }
+                if (!(r->ignore & PORT_IGN_FLAGS) && (sn.x != CPU.x || sn.n != CPU.n || sn.z != CPU.z || sn.v != CPU.v || sn.c != CPU.c))
+                    bad = true;
+                if (memcmp(ramn, ngl_ram + WRAM, WRAM_SIZE))
+                    for (uint32_t a = 0; a < WRAM_SIZE && !bad; a++)
+                        if (ramn[a] != ngl_ram[WRAM + a] && !((r->ignore & PORT_IGN_STACK) && WRAM + a >= sp_lo && WRAM + a < sp_hi))
+                            bad = true;
+                bool io_bad = nw != nw2 || (nw > 0 && (bytes != bytes_n || memcmp(iolog_n, log, bytes)));
+                res = bad || io_bad;
+                if (res) {
+                    static int shown;
+                    if (shown++ < 20) {
+                        port_log("port: constructed input %d at $%06x:\n", v, pc);
+                        for (int i = 0; i < ncur; i++) port_log("   on the path: %s\n", cur[i]->what);
+                        report(r, &sn, &CPU, sp_lo, sp_hi);
+                        if (io_bad) port_log("   writes outside the RAM differ (%d / %d)\n", nw, nw2);
+                    }
+                }
+            }
+            tries[slot].done++; if (res < 0) tries[slot].none++;
+            if (res < 0) probe_none++; else if (res) probe_differ++; else probe_same++;
+            for (int i = 0; i < ncur; i++) { if (res < 0) cur[i]->none++; else if (res) cur[i]->differ++; else cur[i]->same++; }
+            ncur = 0;
+        }
+        memcpy(ngl_ram + WRAM, ramp, WRAM_SIZE);
+        { ng_cpu_t s0 = p0; PROBE_BACK(); }
+    }
+}
+
 bool port_dispatch(uint32_t pc)
 {
     if (!port_hooked(pc)) return false;
+    if (ngl_port_probe && !depth) { if (game->probe) probe(pc); return false; }
     int idx = hook_idx[pc >> 1] - 1;
     const PortRoutine *r = &game->routines[idx];
     Stat *st = &stat[idx];
@@ -310,6 +434,15 @@ void port_stats(void)
                  (unsigned long long)lift_runs, (unsigned long long)lift_routines, (unsigned long long)lift_native,
                  (unsigned long long)lift_dropped);
     if (!game || !ngl_port) return;
+    if (ngl_port_probe) {
+        port_log("port: constructed inputs: %llu compared, %llu mismatches, %llu not comparable\n",
+                 (unsigned long long)(probe_same + probe_differ), (unsigned long long)probe_differ, (unsigned long long)probe_none);
+        for (int i = 0; i < nmarks; i++)
+            port_log("port: probe  %-56s %llu compared, %llu mismatches, %llu not comparable\n", marks[i].what,
+                     (unsigned long long)(marks[i].same + marks[i].differ), (unsigned long long)marks[i].differ,
+                     (unsigned long long)marks[i].none);
+        return;
+    }
     for (int i = 0; i < game->nroutines; i++) {
         const PortRoutine *r = &game->routines[i];
         if (ngl_port_check)

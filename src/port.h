@@ -28,6 +28,11 @@ typedef struct {
     const PortRoutine *routines; int nroutines;
     uint32_t tick_addr; int tick_normal;      /* RAM byte with the vblanks of the last logic tick, its normal value */
     void (*frame_start)(void);                /* host renderer: before every emulated frame (may be NULL) */
+    /* --port-probe: constructs an input for the routine at addr from the state of a real call (variant 0, 1,
+       ...; changes registers and RAM) and returns the address of the routine to compare from it - usually addr,
+       or a sibling that takes the same input. 0 = no such variant; the state must then be untouched.
+       Variant -1 only asks whether the routine has variants and changes nothing. */
+    uint32_t (*probe)(uint32_t addr, int variant);
 } PortGame;
 
 extern int ngl_untimed;      /* --untimed: the 68000 is not limited by its clock between two waits;
@@ -54,8 +59,19 @@ bool port_lift_one(uint32_t pc);              /* one lifted routine from pc, if 
 bool port_lift_try(void);                     /* dispatcher: true if lifted code ran from CPU.pc */
 /* marks a path of a native routine that no test run has reached, so no call has been checked there: says so
    once when it is reached (a --port-check run then checks it like any other call) */
-#define PORT_UNTESTED(what) do { static bool seen_; if (!seen_) { seen_ = true; port_untested(what); } } while (0)
+#define PORT_UNTESTED(what) do { static bool seen_; if (ngl_port_probing) port_probe_mark(what); \
+                                 else if (!seen_) { seen_ = true; port_untested(what); } } while (0)
+/* the same for a path that no test run has reached, but that --port-probe has compared with the original from
+   constructed inputs */
+#define PORT_PROBED(what) do { static bool seen_; if (ngl_port_probing) port_probe_mark(what); \
+                               else if (!seen_) { seen_ = true; port_probed(what); } } while (0)
 void port_untested(const char *what);
+void port_probed(const char *what);
+void port_probe_mark(const char *what);
+extern int ngl_port_probe;    /* --port-probe: the game runs the original code; at every call of a routine that
+                                 has a native version, the game's constructed inputs are tried on both */
+extern int ngl_port_probing;  /* a constructed input is running */
+uint32_t port_rnd(void);      /* for the constructed inputs: the same sequence in every run */
 int  port_tick_vblanks(int *normal);         /* vblanks the last logic tick took; 0 = not known for this game */
 
 /* recomp_rt.c */

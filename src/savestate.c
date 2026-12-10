@@ -171,7 +171,13 @@ static void machine_state(ngstate_t *s)
         if (!ctx) { s->err = true; return; }
         if (s->saving) m68k_get_context(ctx);
         st_io(s, ctx, n);
-        if (!s->saving && !s->err) m68k_set_context(ctx);
+        if (!s->saving && !s->err) {
+            m68k_set_context(ctx);
+            /* the context holds addresses of the process that saved it (cycle tables, callbacks): set them
+               again for this one, or the interpreter crashes at its first instruction after loading */
+            m68k_init();
+            m68k_set_cpu_type(M68K_CPU_TYPE_68000);
+        }
         free(ctx);
     }
     { extern int ngl_int_carry; ST_IO(s, ngl_int_carry); }

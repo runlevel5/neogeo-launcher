@@ -9,6 +9,8 @@ Runs the game headless with the same scripted input several times and checks:
   4. --port-render-limit           (games with a host renderer) same game state, same picture as the video chip
   5. --port-lift                   (if lift.so lies beside the game library) lifted code gives the same game
                                    state and picture in every frame as the translated code
+  6. --port-probe                  (games with constructed inputs) the paths no run reaches: native routine and
+                                   original give the same result from inputs made to take them
 The launcher is taken from NGL_BIN_DIR or build/. Output files go to a temporary folder.
 """
 import argparse, collections, os, subprocess, sys, tempfile
@@ -59,12 +61,9 @@ def slowed(tag):
     return 100.0 * sum(1 for x in v if x > g['tick_normal']) / max(1, len(v)), max(v)
 
 run('rec', '--recomp', a.lib)
-if a.state:   # a state saved with translated code does not load in the interpreter (crash in the launcher, also 0.16)
-    print('      translated = interpreter: not checked from a save state')
-else:
-    run('int', '--interpreter')
-    same = open(os.path.join(tmp, 'rec.hash')).read() == open(os.path.join(tmp, 'int.hash')).read()
-    result(same, 'translated and interpreter runs are identical over %d frames' % a.frames)
+run('int', '--interpreter')
+same = open(os.path.join(tmp, 'rec.hash')).read() == open(os.path.join(tmp, 'int.hash')).read()
+result(same, 'translated and interpreter runs are identical over %d frames' % a.frames)
 s, m = slowed('rec')
 print('      timed: %.2f %% of the frames in slowed ticks, longest tick %d vblanks' % (s, m))
 
@@ -105,5 +104,14 @@ if os.path.exists(lift):
         result(diff == 0, '--port-lift: %s differs from --untimed-exact --port in %d of %d frames' % (what, diff, len(pa) - 1))
     for l in out.splitlines():
         if 'lifted' in l or l.startswith('untimed:'): print('      ' + l)
+out = run('prb', '--recomp', a.lib, '--port-probe')
+tot = [l for l in out.splitlines() if l.startswith('port: constructed inputs:')]
+if tot:
+    w = tot[0].replace(',', '').split()
+    paths = [l for l in out.splitlines() if l.startswith('port: probe ')]
+    result(int(w[w.index('mismatches') - 1]) == 0, '--port-probe: %s constructed inputs compared, %s mismatches, %s not comparable; %d marked path(s) reached'
+           % (w[w.index('compared') - 1], w[w.index('mismatches') - 1], w[w.index('not') - 1], len(paths)))
+    for l in out.splitlines():
+        if 'MISMATCH' in l or l.startswith('   ') or 'given up' in l: print('      ' + l)
 print('files in ' + tmp)
 sys.exit(0 if ok else 1)

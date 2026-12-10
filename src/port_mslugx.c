@@ -250,10 +250,8 @@ static void reprobe_h(uint32_t ret)
     SWAP(D[0]); SWAP(D[1]);
     port_call(0x12938, ret);
     if (W(D[7]) == 0x38) {
-        PORT_UNTESTED("mslugx reprobe_h: class $38");
         SET8(0x4014, 1); SETW(D[7], 0);
     } else if (V8(0x4014) == 1) {
-        PORT_UNTESTED("mslugx reprobe_h: step after class $38");
         SET8(0x4014, 2);
         D[4] = V32(0x4004);
         if (D[4]) {
@@ -271,7 +269,7 @@ static void reprobe_v(uint32_t ret)
     SWAP(D[0]); SWAP(D[1]);
     port_call(0x12938, ret);
     if (W(D[7]) == 0x38) {
-        PORT_UNTESTED("mslugx reprobe_v: class $38");
+        PORT_PROBED("mslugx reprobe_v: class $38");
         SET8(0x4014, 1); SETW(D[7], 0);
     } else
         SET8(0x4014, 0);
@@ -300,6 +298,8 @@ static void clamp_step(uint32_t want)             /* D5 = want, at most 8 pixels
     }
 }
 
+/* The four paths marked "new cell ... slope" cannot be reached: the distance $12AD4 / $12CBA give always ends
+ * inside the cell the position is in (constructed inputs never got there in millions of tries either). */
 /* $13214: one horizontal step of at most 8 pixels out of the movement D2 from D0/D1; D7.w = ground class under
  * the object. On a slope ($12AD4 gives the distance to its end in D6, $80000000 for none) the step first goes to
  * the end of the slope, where $12EE2 moves the object up or down; $129EC selects the class' routine.
@@ -307,7 +307,7 @@ static void clamp_step(uint32_t want)             /* D5 = want, at most 8 pixels
 static void ground_step_h(void)
 {
     uint32_t d5;
-    if (!D[2]) { PORT_UNTESTED("mslugx ground_step_h: no movement"); step_done(0); return; }
+    if (!D[2]) { PORT_PROBED("mslugx ground_step_h: no movement"); step_done(0); return; }
     if (W(D[7])) {
         port_call(0x12AD4, 0x13228);
         if (D[6] != 0x80000000u && S32(D[6] ^ D[2]) >= 0) {
@@ -377,7 +377,7 @@ plain:
 static void ground_step_v(void)
 {
     uint32_t d5;
-    if (!D[3]) { PORT_UNTESTED("mslugx ground_step_v: no movement"); step_done(0); return; }
+    if (!D[3]) { PORT_PROBED("mslugx ground_step_v: no movement"); step_done(0); return; }
     if (W(D[7])) {
         port_call(0x12CBA, 0x1352E);
         if (D[6] != 0x80000000u) {
@@ -642,16 +642,16 @@ static void platform_search_begin(void)
     SWAP(D[0]); SWAP(D[1]); SWAP(D[2]); SWAP(D[3]);
     SETW(D[4], 0xFF80);
     SETW(D[2], ng_sub16(W(D[4]), W(D[2]))); if (CPU.n) goto out;
-    SETW(D[0], ng_sub16(W(D[4]), W(D[0]))); if (CPU.n) { PORT_UNTESTED("mslugx platform_search_begin: left of the map"); D[0] = 0; }
+    SETW(D[0], ng_sub16(W(D[4]), W(D[0]))); if (CPU.n) { D[0] = 0; }
     SETW(D[4], 0x80);
     SETW(D[3], ng_sub16(W(D[4]), W(D[3]))); if (CPU.n) goto out;
     SETW(D[1], ng_sub16(W(D[4]), W(D[1]))); if (CPU.n) D[1] = 0;
     SETW(D[4], 0x23F);
     if (S16(W(D[0])) > S16(W(D[4]))) goto out;
-    if (S16(W(D[2])) > S16(W(D[4]))) { PORT_UNTESTED("mslugx platform_search_begin: right edge"); SETW(D[2], W(D[4])); }
+    if (S16(W(D[2])) > S16(W(D[4]))) SETW(D[2], W(D[4]));
     SETW(D[4], 0x1FF);
     if (S16(W(D[1])) > S16(W(D[4]))) goto out;
-    if (S16(W(D[3])) > S16(W(D[4]))) { PORT_UNTESTED("mslugx platform_search_begin: lower edge"); SETW(D[3], W(D[4])); }
+    if (S16(W(D[3])) > S16(W(D[4]))) { PORT_PROBED("mslugx platform_search_begin: lower edge"); SETW(D[3], W(D[4])); }
     SETW(D[0], ng_lsr16(W(D[0]), 5)); SETW(D[2], ng_lsr16(W(D[2]), 5));
     SETW(D[2], ng_sub16(W(D[0]), W(D[2])));
     SETW(D[1], ng_lsr16(W(D[1]), 5)); SETW(D[3], ng_lsr16(W(D[3]), 5));
@@ -699,7 +699,7 @@ static void platform_search_next(void)
                     else if ((A[3] = ng_r32(A[3] + 0x10)) != 0) {
                         if (A[4] == A[3]) own = true;
                         else if ((A[3] = ng_r32(A[3] + 0x10)) != 0) {
-                            PORT_UNTESTED("mslugx platform_search_next: third parent");
+                            
                             if (A[4] == A[3]) own = true;
                         }
                     }
@@ -727,7 +727,7 @@ static void platform_register(void)
 {
     D[2] = ng_r8(A[6] + 0x6A);
     if (B(D[2]) == 0xFF) { port_tail(0x140D2); return; }
-    if (W(D[2]) >= 8) { PORT_UNTESTED("mslugx platform_register: slot number above 7"); port_tail(0x14126); return; }
+    if (W(D[2]) >= 8) { PORT_PROBED("mslugx platform_register: slot number above 7"); port_tail(0x1411E); return; }   /* an error: trap 15, with the flags of the test */
     SET16(0x42A4, W(D[2]));
     SETW(D[2], ng_lsl16(W(D[2]), 6));
     A[4] = A[5] + 0x406E + SX16(W(D[2]));
@@ -836,7 +836,7 @@ static void anim_piece(void) { anim_piece_body(); rts(); }
 static void anim_run(void)
 {
     D[7] = ng_logic32(ng_r32(A[0]));
-    if (!D[7]) { PORT_UNTESTED("mslugx anim_run: no script"); CPU.c = 1; rts(); return; }
+    if (!D[7]) { PORT_PROBED("mslugx anim_run: no script"); CPU.c = 1; rts(); return; }
     A[1] = D[7];
     ng_w8(A[5] - 0x1C20, 0);
     if ((int8_t)ng_r8(A[6] + 0x17) > 0) ng_w8(A[6] + 0x17, (uint8_t)(ng_r8(A[6] + 0x17) - 1));
@@ -871,7 +871,7 @@ static void anim_run(void)
                 ng_push32(A[1] + SXW(D[1]));
                 SETB(D[0], ng_r8(A[6] + SXW(D[0])));
                 SETW(D[0], W(D[0]) << 3);
-                if (W(D[0]) >= W(D[1])) { PORT_UNTESTED("mslugx anim_run: piece number past the list"); SETW(D[0], W(D[1]) - 8); }
+                if (W(D[0]) >= W(D[1])) { SETW(D[0], W(D[1]) - 8); }
                 if (ng_r8(A[1] + SXW(D[0])) != 4) port_log("port: mslugx anim_run: piece list without piece at %06x\n", A[1]);
                 A[1] = A[1] + 1 + SXW(D[0]);
                 ng_push32(0x444E | ng_pc_hi);
@@ -935,7 +935,6 @@ static void anim_run(void)
         if (!B(D[1])) {
             SETB(D[6], ng_r8(A[0] + 4));
             if (B(D[6]) & 0x80) {
-                PORT_UNTESTED("mslugx anim_run: held frame of a stopped animation");
                 ng_w16(A[0] + 4, 0);
                 A[1] = ng_r32(A[0]);
                 continue;
@@ -1109,17 +1108,17 @@ static void tile_pass_up_s(void) { tile_pass(false, false, false, true); }
 static void tile_pass_up_h(void) { tile_pass(false, true,  false, false); }
 static void tile_pass_up_h_s(void) { tile_pass(false, true,  false, true); }
 static void tile_pass_up_v(void) { tile_pass(false, false, true, false); }
-static void tile_pass_up_v_s(void) { PORT_UNTESTED("mslugx scaled tile_pass_up_v"); tile_pass(false, false, true, true); }
+static void tile_pass_up_v_s(void) { PORT_PROBED("mslugx scaled tile_pass_up_v"); tile_pass(false, false, true, true); }
 static void tile_pass_up_hv(void) { tile_pass(false, true,  true, false); }
-static void tile_pass_up_hv_s(void) { PORT_UNTESTED("mslugx scaled tile_pass_up_hv"); tile_pass(false, true,  true, true); }
+static void tile_pass_up_hv_s(void) { PORT_PROBED("mslugx scaled tile_pass_up_hv"); tile_pass(false, true,  true, true); }
 static void tile_pass_dn(void) { tile_pass(true,  false, false, false); }
 static void tile_pass_dn_s(void) { tile_pass(true,  false, false, true); }
 static void tile_pass_dn_h(void) { tile_pass(true,  true,  false, false); }
 static void tile_pass_dn_h_s(void) { tile_pass(true,  true,  false, true); }
 static void tile_pass_dn_v(void) { tile_pass(true,  false, true, false); }
-static void tile_pass_dn_v_s(void) { PORT_UNTESTED("mslugx scaled tile_pass_dn_v"); tile_pass(true,  false, true, true); }
+static void tile_pass_dn_v_s(void) { PORT_PROBED("mslugx scaled tile_pass_dn_v"); tile_pass(true,  false, true, true); }
 static void tile_pass_dn_hv(void) { tile_pass(true,  true,  true, false); }
-static void tile_pass_dn_hv_s(void) { PORT_UNTESTED("mslugx scaled tile_pass_dn_hv"); tile_pass(true,  true,  true, true); }
+static void tile_pass_dn_hv_s(void) { PORT_PROBED("mslugx scaled tile_pass_dn_hv"); tile_pass(true,  true,  true, true); }
 /* ---------- sprite drawing: the Y pass ($A0A6 and $A0E6 tables) ----------
  * Called for every piece of the frame that is about to be shown ($11E60, in the vertical blank). It walks the
  * shape like the tile pass and gives every column's sprite its Y position and height (SCB3: the strip's y
@@ -1219,17 +1218,17 @@ static void y_pass_up_s(void) { y_pass(false, false, false, true); }
 static void y_pass_up_h(void) { y_pass(false, true,  false, false); }
 static void y_pass_up_h_s(void) { y_pass(false, true,  false, true); }
 static void y_pass_up_v(void) { y_pass(false, false, true, false); }
-static void y_pass_up_v_s(void) { PORT_UNTESTED("mslugx scaled y_pass_up_v"); y_pass(false, false, true, true); }
+static void y_pass_up_v_s(void) { PORT_PROBED("mslugx scaled y_pass_up_v"); y_pass(false, false, true, true); }
 static void y_pass_up_hv(void) { y_pass(false, true,  true, false); }
-static void y_pass_up_hv_s(void) { PORT_UNTESTED("mslugx scaled y_pass_up_hv"); y_pass(false, true,  true, true); }
+static void y_pass_up_hv_s(void) { PORT_PROBED("mslugx scaled y_pass_up_hv"); y_pass(false, true,  true, true); }
 static void y_pass_dn(void) { y_pass(true,  false, false, false); }
 static void y_pass_dn_s(void) { y_pass(true,  false, false, true); }
 static void y_pass_dn_h(void) { y_pass(true,  true,  false, false); }
 static void y_pass_dn_h_s(void) { y_pass(true,  true,  false, true); }
 static void y_pass_dn_v(void) { y_pass(true,  false, true, false); }
-static void y_pass_dn_v_s(void) { PORT_UNTESTED("mslugx scaled y_pass_dn_v"); y_pass(true,  false, true, true); }
+static void y_pass_dn_v_s(void) { PORT_PROBED("mslugx scaled y_pass_dn_v"); y_pass(true,  false, true, true); }
 static void y_pass_dn_hv(void) { y_pass(true,  true,  true, false); }
-static void y_pass_dn_hv_s(void) { PORT_UNTESTED("mslugx scaled y_pass_dn_hv"); y_pass(true,  true,  true, true); }
+static void y_pass_dn_hv_s(void) { PORT_PROBED("mslugx scaled y_pass_dn_hv"); y_pass(true,  true,  true, true); }
 /* $113EA: sorts the draw list, entries of 4 bytes from A1 up to A2 (at least one), by their bytes 3 and 2:
  * two counting passes with the 256 counters at $3964(A5) and the buffer at $3B64(A5). The second pass writes
  * only the first word of each entry back, so the key bytes of the list stay in their old order. */
@@ -1480,7 +1479,6 @@ static void bg_load(void)
     SETW(D[6], mh);
     D[7] = ng_r32(a1);
     if (D[7] == 0xFFFFFFFFu) {                        /* empty map: tile 0 in every cell */
-        PORT_UNTESTED("mslugx bg_load: empty tile map");
         SETW(D[0], (ng_r16(a0 + 0x2C) + 1) * 2);
         SETW(D[4], W(D[4]) * 2); SETW(D[5], W(D[5]) * 2);
         A[3] = a0 + 0x42;
@@ -1542,7 +1540,7 @@ static void bg_load(void)
     map_bank_home();
     D[7] = ng_r32(a1 + 4);
     if (D[7] == 0xFFFFFFFFu) {                        /* no cell data: clears the cells */
-        PORT_UNTESTED("mslugx bg_load: empty cell map");
+        PORT_PROBED("mslugx bg_load: empty cell map");
         SETW(D[4], W(D[4]) << 7); SETW(D[5], W(D[5]) * 2);
         D[0] = 0;
         do {
@@ -1607,19 +1605,19 @@ static void bg_load_window(void)
     }
     SETW(D[6], W(D[6]) + W(D[2]) - 0x20);
     if (!(W(D[6]) & 0x8000)) {
-        PORT_UNTESTED("mslugx bg_load_window: cut on the right");
+        PORT_PROBED("mslugx bg_load_window: cut on the right");
         r = S16(W(D[2])) - S16(W(D[6])); SETW(D[2], r); if (r <= 0) { rts(); return; }
     }
     SETW(D[6], ng_r16(A[0] + 0x38) - W(D[5]));
     if (!(W(D[6]) & 0x8000)) {
-        PORT_UNTESTED("mslugx bg_load_window: cut at the first row");
+        PORT_PROBED("mslugx bg_load_window: cut at the first row");
         SETW(D[5], W(D[5]) + W(D[6])); SETW(D[1], W(D[1]) - W(D[6]));
         r = S16(W(D[3])) - S16(W(D[6])); SETW(D[3], r); if (r <= 0) { rts(); return; }
         D[6] = 0;
     }
     SETW(D[6], W(D[6]) + W(D[3]) - 0x20);
     if (!(W(D[6]) & 0x8000)) {
-        PORT_UNTESTED("mslugx bg_load_window: cut at the last row");
+        PORT_PROBED("mslugx bg_load_window: cut at the last row");
         r = S16(W(D[3])) - S16(W(D[6])); SETW(D[3], r); if (r <= 0) { rts(); return; }
     }
     bg_load();
@@ -1736,7 +1734,7 @@ static void hit_enter(void)
         do { bit_set(A[1], D[7]); A[1] += 8; SETW(D[3], W(D[3]) - 1); } while (W(D[3]) != 0xFFFF);
         SETW(D[5], W(D[5]) | 0x8000);
         if (ng_r8(0x10F000) & 0x40) {                 /* debug display of the box */
-            PORT_UNTESTED("mslugx hit_enter: box display");
+            PORT_PROBED("mslugx hit_enter: box display");
             uint32_t keep[13];
             for (int i = 0; i < 8; i++) keep[i] = D[i];
             for (int i = 0; i < 5; i++) keep[8 + i] = A[i];
@@ -1787,7 +1785,7 @@ static void hit_each(uint32_t *bits, uint32_t ret)
 static void hit_query(void)
 {
     if (ng_r8(0x10F000) & 0x20) {
-        PORT_UNTESTED("mslugx hit_query: box display");
+        PORT_PROBED("mslugx hit_query: box display");
         ng_push32(A[0]); port_call(0x4DCA, 0x49FA); A[0] = ng_pop32();
     }
     A[4] = A[5] - 0x1C1C;
@@ -1834,7 +1832,6 @@ static void hit_query(void)
             hit_each(&D[7], 0x4B5C);
         }
         if (!D[6]) continue;
-        PORT_UNTESTED("mslugx hit_query: objects 32-63");
         D[2] = 0x30;
         hit_each(&D[6], 0x4B76);
         SWAP(D[6]);
@@ -1909,7 +1906,7 @@ static void obj_move_collide(void)
     SETB(D[0], ng_r8(A[6] + 0x15) & 0x3F);
     SETB(D[1], ng_r8(A[6] + 0x5F) & 0xF8);
     if (B(D[6]) & 0x80) {
-        PORT_UNTESTED("mslugx obj_move_collide: bit 7 of the contact bits");
+        
         SETB(D[1], B(D[1]) | 0x80);
         ng_w8(A[6] + 0x5A, 0x0F);
     }
@@ -1974,8 +1971,11 @@ static void text_put_body(void)
 }
 static void text_put(void) { text_put_body(); rts(); }
 /* $3D1B8: next character of the text at A0 into D2.b. Commands start with a backslash: n = next line (D3.w
- * is the start of the line), c = tile page, p = palette, l = position. false: left through port_tail. */
-static bool text_next_body(void)
+ * is the start of the line), c = tile page, p = palette, l = position. An address past the layer is an error
+ * the original answers with trap 15 and then goes on: that stays original code - for text_next itself to its
+ * end (ret = 0, false: the routine is done), for a caller as the rest of its call of text_next (ret = where
+ * that call returns to). */
+static bool text_next_body(uint32_t ret)
 {
     for (;;) {
         SETB(D[2], ng_r8(A[0])); A[0]++;
@@ -1984,7 +1984,8 @@ static bool text_next_body(void)
         switch (B(D[2])) {
         case 0x6E:
             SETW(D[3], W(D[3]) + 1);
-            if (W(D[3]) >= 0x7500) { port_tail(0x3D20A); return false; }
+            if (W(D[3]) >= 0x7500) { PORT_PROBED("mslugx text: line outside the layer"); }
+            if (W(D[3]) >= 0x7500) { if (!ret) { port_tail(0x3D20A); return false; } port_call(0x3D20A, ret); return true; }
             SETW(D[0], W(D[3]));
             break;
         case 0x63:
@@ -1997,12 +1998,13 @@ static bool text_next_body(void)
             SETW(D[1], W(D[1]) | W(D[7]));
             break;
         case 0x6C:
-            PORT_UNTESTED("mslugx text: position command");
+            PORT_PROBED("mslugx text: position command");
             D[3] = ng_r8(A[0]); A[0]++;
             SETW(D[3], W(D[3]) << 5);
             SETB(D[3], B(D[3]) + ng_r8(A[0])); A[0]++;
             SETW(D[3], W(D[3]) + 0x7000);
-            if (W(D[3]) >= 0x7500) { port_tail(0x3D224); return false; }
+            if (W(D[3]) >= 0x7500) { PORT_PROBED("mslugx text: position outside the layer"); }
+            if (W(D[3]) >= 0x7500) { if (!ret) { port_tail(0x3D224); return false; } port_call(0x3D224, ret); return true; }
             SETW(D[0], W(D[3]));
             break;
         default:
@@ -2010,13 +2012,13 @@ static bool text_next_body(void)
         }
     }
 }
-static void text_next(void) { if (text_next_body()) rts(); }
+static void text_next(void) { if (text_next_body(0)) rts(); }
 /* $3D244: writes the text at A0 (up to a zero byte) from the address D0.w */
 static void text_string(void)
 {
     SETW(D[3], W(D[0]));
     for (;;) {
-        if (!text_next_body()) { PORT_UNTESTED("mslugx text_string: address outside the layer"); return; }
+        text_next_body(0x3D24A);
         if (!B(D[2])) break;
         text_put_body();
     }
@@ -2125,7 +2127,7 @@ static void platform_find_class(void)
         port_call(0x12938, 0x13D36);
         SWAP(D[1]); SWAP(D[0]); SWAP(D[7]);
         if (W(D[7]) == ng_r16(A[5] + 0x4016)) {
-            PORT_UNTESTED("mslugx platform_find_class: found");
+            
             A[7] += 12; CPU.c = 1; rts(); return;
         }
         port_call(0x1382A, 0x13D48);
@@ -2173,7 +2175,7 @@ static void obj_step(void)
     ng_w8(A[5] + 0x4008, (ng_r8(o + 0x15) & 0x20) ? 0 : 0xFF);
     D[0] = ng_r32(o + 0x28); D[1] = ng_r32(o + 0x2C); A[0] = ng_r32(o + 0x38);
     if (!(ng_r8(o + 0x15) & 0x40)) {
-        PORT_UNTESTED("mslugx obj_step: object in the air");
+        
         D[2] = ng_r32(o + 0x62); D[3] = 0;
     } else {
         if (!(ng_r8(o + 0x5F) & 0x20) && ng_r8(o + 0x6D) == 0x40) ng_w32(A[5] + 0x4004, ng_r32(A[5] + 0x4004) | 0x7FE);
@@ -2187,7 +2189,7 @@ static void obj_step(void)
         port_call(0x2E98, 0x14642);
         D[3] = 0u - D[0]; D[2] = D[1];
         if (ng_r8(o + 0x6C) == 0x0D) {
-            PORT_UNTESTED("mslugx obj_step: ground class $0D");
+            PORT_PROBED("mslugx obj_step: ground class $0D");
             D[0] = ng_r32(o + 0x30); D[1] = ng_r32(o + 0x34) - 0x4000;
             D[2] = (uint32_t)(S32(D[2] - D[0]) >> 5) + D[0];
             D[3] = (uint32_t)(S32(D[3] - D[1]) >> 5) + D[1];
@@ -2199,7 +2201,7 @@ static void obj_step(void)
     if ((f & 8) && S32(D[2]) >= 0) { D[2] = 0; D[3] = 0; }
     f = ng_r8(o + 0x15);
     ng_w8(o + 0x15, f & ~0x10);
-    if ((f & 0x10) && S32(D[2]) < 0) { PORT_UNTESTED("mslugx obj_step: wall on the other side"); D[2] = 0; D[3] = 0; }
+    if ((f & 0x10) && S32(D[2]) < 0) { D[2] = 0; D[3] = 0; }
     port_call(0x1448C, 0x146A2);
     D[0] = D[7];
     SWAP(D[0]);
@@ -2225,22 +2227,23 @@ static void platform_grid_enter(void)
     for (int i = 4; i < 8; i++) { SWAP(D[i]); D[i - 4] += D[i]; }
     for (int i = 0; i < 4; i++) ng_w32(A[0] + 0x2C + 4 * i, D[i]);
     for (int i = 0; i < 4; i++) SWAP(D[i]);
+    /* from here on with the 68000's flags: callers get them through platform_register */
     SETW(D[4], 0xFF80);
-    SETW(D[2], W(D[2]) + 0x80); if (W(D[2]) & 0x8000) { rts(); return; }
-    SETW(D[0], W(D[0]) + 0x80); if (W(D[0]) & 0x8000) { PORT_UNTESTED("mslugx platform_grid_enter: cut on the left"); D[0] = 0; }
-    SETW(D[4], 0x80);
-    SETW(D[3], W(D[3]) - 0x80); if (W(D[3]) & 0x8000) { rts(); return; }
-    SETW(D[1], W(D[1]) - 0x80); if (W(D[1]) & 0x8000) { PORT_UNTESTED("mslugx platform_grid_enter: cut at the top"); D[1] = 0; }
-    SETW(D[4], 0x23F);
-    if (S16(W(D[0])) > 0x23F) { rts(); return; }
-    if (S16(W(D[2])) > 0x23F) { PORT_UNTESTED("mslugx platform_grid_enter: cut on the right"); SETW(D[2], 0x23F); }
-    SETW(D[4], 0x1FF);
-    if (S16(W(D[1])) > 0x1FF) { rts(); return; }
-    if (S16(W(D[3])) > 0x1FF) { PORT_UNTESTED("mslugx platform_grid_enter: cut at the bottom"); SETW(D[3], 0x1FF); }
-    SETW(D[0], W(D[0]) >> 5); SETW(D[2], (W(D[2]) >> 5) - W(D[0]));
-    SETW(D[1], W(D[1]) >> 5); SETW(D[3], (W(D[3]) >> 5) - W(D[1]));
-    SETW(D[7], ng_r16(A[5] + 0x42A4));
-    if (!ng_r8(A[1])) { PORT_UNTESTED("mslugx platform_grid_enter: fifth byte zero"); bit_set(A[5] + 0x4290, D[7]); }
+    SETW(D[2], ng_sub16(0xFF80, W(D[2]))); if (CPU.n) { rts(); return; }
+    SETW(D[0], ng_sub16(0xFF80, W(D[0]))); if (CPU.n) { D[0] = ng_logic32(0); }
+    SETW(D[4], ng_logic16(0x80));
+    SETW(D[3], ng_sub16(0x80, W(D[3]))); if (CPU.n) { rts(); return; }
+    SETW(D[1], ng_sub16(0x80, W(D[1]))); if (CPU.n) { PORT_PROBED("mslugx platform_grid_enter: cut at the top"); D[1] = ng_logic32(0); }
+    SETW(D[4], ng_logic16(0x23F));
+    ng_cmp16(0x23F, W(D[0])); if (CC_GT) { rts(); return; }
+    ng_cmp16(0x23F, W(D[2])); if (CC_GT) { SETW(D[2], ng_logic16(0x23F)); }
+    SETW(D[4], ng_logic16(0x1FF));
+    ng_cmp16(0x1FF, W(D[1])); if (CC_GT) { rts(); return; }
+    ng_cmp16(0x1FF, W(D[3])); if (CC_GT) { PORT_PROBED("mslugx platform_grid_enter: cut at the bottom"); SETW(D[3], ng_logic16(0x1FF)); }
+    SETW(D[0], W(D[0]) >> 5); SETW(D[2], (uint16_t)(W(D[2]) >> 5) - W(D[0]));
+    SETW(D[1], W(D[1]) >> 5); SETW(D[3], ng_sub16(W(D[1]), (uint16_t)(W(D[3]) >> 5)));
+    SETW(D[7], ng_logic16(ng_r16(A[5] + 0x42A4)));
+    if (!ng_logic8(ng_r8(A[1]))) bit_set(A[5] + 0x4290, D[7]);
     A[1] = A[5] + 0x426E + SXW(D[0]);
     do { bit_set(A[1], D[7]); A[1]++; SETW(D[2], W(D[2]) - 1); } while (W(D[2]) != 0xFFFF);
     A[1] = A[5] + 0x4280 + SXW(D[1]);
@@ -2256,7 +2259,7 @@ static void area_left(void)
     A[2] = ng_r32(A[1]);
     for (int i = 0; i < 4; i++) D[i] = ng_r32(A[6] + 0x3C + 4 * i);
     if (A[2]) {
-        PORT_UNTESTED("mslugx area_left: area relative to an object");
+        PORT_PROBED("mslugx area_left: area relative to an object");
         D[0] -= ng_r32(A[2] + 0x14); D[1] -= ng_r32(A[2] + 0x18); D[2] -= ng_r32(A[2] + 0x1C); D[3] -= ng_r32(A[2] + 0x20);
     }
     D[2] -= D[0]; D[3] -= D[1];
@@ -2275,7 +2278,7 @@ static void area_left(void)
     if (!out) {
         SETW(D[7], W(D[7]) + W(D[5]));
         if (ng_r8(A[6] + 0x15) & 2) {
-            PORT_UNTESTED("mslugx area_left: mirrored vertically");
+            
             uint32_t t = D[5]; D[5] = D[7]; D[7] = t;
             SETW(D[5], -W(D[5])); SETW(D[7], -W(D[7]));
         }
@@ -2329,6 +2332,139 @@ static void render_frame_start(void) { pr_frame_start(); }
 
 /* the callers load everything again for the next piece: the scratch registers are not compared */
 #define TILE_PASS_IGN (0xFF | PORT_IGN_A(3) | PORT_IGN_FLAGS)
+
+/* ---------- constructed inputs (--port-probe) ----------
+ * For the paths no test run reaches: an input that takes the path, made from the state of a real call. The
+ * positions and movements are drawn at random, so that the paths around them are compared as well. */
+static int32_t rnd_range(int32_t lo, int32_t hi) { return lo + (int32_t)(port_rnd() % (uint32_t)(hi - lo + 1)); }
+static uint32_t probe_scratch(void) { return (A[7] & 0xFFFFFF) - 0x300; }   /* unused RAM below the stack */
+static void probe_text(const char *t, int n)
+{
+    A[0] = probe_scratch();
+    for (int i = 0; i < n; i++) ng_w8(A[0] + i, (uint8_t)t[i]);
+}
+static uint32_t probe(uint32_t addr, int v)
+{
+    uint32_t t;
+    switch (addr) {
+    case 0x013214: case 0x01351A: {                   /* a step over the ground */
+        if (v < 0) return addr;
+        int h = addr == 0x013214;
+        uint32_t *pos = &D[h ? 0 : 1], *other = &D[h ? 1 : 0], *mov = &D[h ? 2 : 3];
+        switch (v) {
+        case 0: *mov = 0; break;                                                   /* no movement */
+        case 1: *pos = (*pos & 0xFFF80000u) | (port_rnd() & 0x7FFFF);              /* anywhere in its cell */
+                *mov = (uint32_t)rnd_range(-0xC0000, 0xC0000); break;
+        case 2: *pos = (*pos & 0xFFF80000u) | (port_rnd() & 0x7FFFF);
+                *other = (*other & 0xFFF80000u) | (port_rnd() & 0x7FFFF);
+                *mov = (uint32_t)rnd_range(-0x20000, 0x20000); break;
+        case 3: *pos += (uint32_t)rnd_range(-0x200000, 0x200000);                  /* near by, on the class it stood on */
+                *other += (uint32_t)rnd_range(-0x200000, 0x200000);
+                *mov = (uint32_t)rnd_range(-0xC0000, 0xC0000); break;
+        case 4: SETW(D[7], (port_rnd() % 0x10) * 4);                               /* on another class */
+                *pos = (*pos & 0xFFF80000u) | (port_rnd() & 0x7FFFF);
+                *mov = (uint32_t)rnd_range(-0xC0000, 0xC0000); break;
+        case 5: SETW(D[7], (port_rnd() % 0x10) * 4);                               /* and anywhere in the cell */
+                *pos = (*pos & 0xFFF80000u) | (port_rnd() & 0x7FFFF);
+                *other = (*other & 0xFFF80000u) | (port_rnd() & 0x7FFFF);
+                *mov = (uint32_t)rnd_range(-0xC0000, 0xC0000); break;
+        case 6: SETW(D[7], (port_rnd() % 0x10) * 4);                               /* a short movement at a cell's edge */
+                *pos = (*pos & 0xFFF80000u) | (port_rnd() & 1 ? 0x70000 + (port_rnd() & 0xFFFF) : port_rnd() & 0xFFFF);
+                *other = (*other & 0xFFF80000u) | (port_rnd() & 0x7FFFF);
+                *mov = (uint32_t)rnd_range(-0x18000, 0x18000); break;
+        default: return 0;
+        }
+        return addr;
+    }
+    case 0x014160:                                    /* platform_search_begin: boxes over the edges of the grid */
+        if (v < 0) return addr;
+        if (v > 1) return 0;
+        D[0] = (uint32_t)rnd_range(-0x100, 0x380) << 16; D[1] = (uint32_t)rnd_range(-0x100, 0x380) << 16;
+        D[2] = (uint32_t)rnd_range(-0x100, 0x100) << 16; D[3] = (uint32_t)rnd_range(-0x100, 0x100) << 16;
+        if (v == 1) SET8(0x4008, 0xFF);
+        return addr;
+    case 0x0140C4:                                    /* platform_register: a slot number that is none */
+        if (v < 0) return addr;
+        if (v > 0) return 0;
+        ng_w8(A[6] + 0x6A, (uint8_t)rnd_range(8, 0xFE));
+        return addr;
+    case 0x00427E:                                    /* anim_run: a state without a script */
+        if (v < 0) return addr;
+        if (v > 0) return 0;
+        ng_w32(A[0], 0);
+        return addr;
+    case 0x00427A:
+        if (v < 0) return addr;
+        if (v > 0) return 0;
+        ng_w32(A[6] + 0x20, 0);
+        return addr;
+    /* scaled pieces are never mirrored vertically: the mirrored routine on the input of its sibling */
+    case 0x00A096: t = 0x00A09E; goto sibling;
+    case 0x00A09A: t = 0x00A0A2; goto sibling;
+    case 0x00A0D6: t = 0x00A0DE; goto sibling;
+    case 0x00A0DA: t = 0x00A0E2; goto sibling;
+    case 0x00A0B6: t = 0x00A0BE; goto sibling;
+    case 0x00A0BA: t = 0x00A0C2; goto sibling;
+    case 0x00A0F6: t = 0x00A0FE; goto sibling;
+    case 0x00A0FA: t = 0x00A102; goto sibling;
+    sibling:
+        return v <= 0 ? t : 0;
+    case 0x0C714E:                                    /* bg_load: a map header without cell data */
+        if (v < 0) return addr;
+        if (v > 0) return 0;
+        t = probe_scratch();
+        for (int i = 0; i < 16; i += 2) ng_w16(t + i, ng_r16(A[1] + i));
+        ng_w32(t + 4, 0xFFFFFFFFu);
+        A[1] = t;
+        return addr;
+    case 0x0C70FC:                                    /* bg_load_window: rectangles over the edges of the window */
+        if (v < 0) return addr;
+        if (v > 2) return 0;
+        SETW(D[2], rnd_range(1, 0x28)); SETW(D[3], rnd_range(1, 0x28));
+        SETW(D[4], ng_r16(A[0] + 0x36) + rnd_range(-8, 0x28)); SETW(D[5], ng_r16(A[0] + 0x38) + rnd_range(-8, 0x28));
+        return addr;
+    case 0x004C24:                                    /* the debug display of the boxes */
+        if (v < 0) return addr;
+        if (v > 0) return 0;
+        ng_w8(0x10F000, ng_r8(0x10F000) | 0x40);
+        return addr;
+    case 0x0049E8:
+        if (v < 0) return addr;
+        if (v > 0) return 0;
+        ng_w8(0x10F000, ng_r8(0x10F000) | 0x20);
+        return addr;
+    case 0x03D1B8: case 0x03D244:                     /* text: the position command, addresses outside the layer */
+        if (v < 0) return addr;
+        switch (v) {
+        case 0: probe_text("\\l\x05\x03" "AB\\l\x10\x1F" "C\0\0", 12); break;
+        case 1: probe_text("A\\l\x30\x00" "B\0\0", 8); break;
+        case 2: probe_text("AB\\nC\0\0", 7); SETW(D[0], 0x74FF); SETW(D[3], 0x74FF); break;
+        default: return 0;
+        }
+        return addr;
+    case 0x0145BC:                                    /* obj_step: an object on ground class $0D */
+        if (v < 0) return addr;
+        if (v > 0) return 0;
+        ng_w8(A[6] + 0x6C, 0x0D); ng_w8(A[6] + 0x15, ng_r8(A[6] + 0x15) | 0x40);
+        return addr;
+    case 0x013F82:                                    /* platform_grid_enter: boxes over the edges of the grid */
+        if (v < 0) return addr;
+        if (v > 1) return 0;
+        ng_w32(A[0] + 0x1C, (uint32_t)rnd_range(-0x100, 0x380) << 16); ng_w32(A[0] + 0x20, (uint32_t)rnd_range(-0x100, 0x380) << 16);
+        ng_w32(A[0] + 0x14, ng_r32(A[0] + 0x1C) + ((uint32_t)rnd_range(-0x80, 0x80) << 16));
+        ng_w32(A[0] + 0x18, ng_r32(A[0] + 0x20) + ((uint32_t)rnd_range(-0x80, 0x80) << 16));
+        return addr;
+    case 0x01945C:                                    /* area_left: an area that moves with an object */
+        if (v < 0) return addr;
+        if (v > 0) return 0;
+        t = probe_scratch();
+        for (int i = 0; i < 16; i += 2) ng_w16(t + i, ng_r16(ng_r32(A[5] + 0x42F0) + i));
+        ng_w32(t, A[6]);
+        ng_w32(A[5] + 0x42F0, t);
+        return addr;
+    }
+    return 0;
+}
 
 static const PortRoutine routines[] = {
     { 0x0C79FE, terrain_cell,  "terrain_cell",  0 },
@@ -2418,7 +2554,7 @@ static const PortRoutine routines[] = {
     { 0x013CF8, platform_find_class, "platform_find_class", PORT_IGN_FLAGS | PORT_IGN_STACK },
     { 0x0A8498, obj_two_points_tick, "obj_two_points_tick", PORT_IGN_FLAGS | PORT_IGN_STACK },
     { 0x0145BC, obj_step,       "obj_step",       PORT_IGN_FLAGS | PORT_IGN_STACK },
-    { 0x013F82, platform_grid_enter, "platform_grid_enter", PORT_IGN_FLAGS },
+    { 0x013F82, platform_grid_enter, "platform_grid_enter", 0 },
     { 0x01945C, area_left,      "area_left",      PORT_IGN_FLAGS },
     /* background */
     { 0x0C6F9E, bg_scroll,      "bg_scroll",      PORT_IGN_FLAGS | PORT_IGN_STACK },
@@ -2433,4 +2569,5 @@ const PortGame port_mslugx = {
     routines, (int)(sizeof routines / sizeof *routines),
     0x10008A, 2,                              /* -$7F76(A5), written at $3A42 */
     render_frame_start,
+    probe,
 };
