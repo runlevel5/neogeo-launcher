@@ -1778,6 +1778,168 @@ static void tile_pass_frame(void)
     ng_w16(A[0] + 0x1004, 0x1004);
     rts();
 }
+/* ---- smaller routines ---- */
+/* $13776: moves by D2/D3 over the ground: probes the ground under D0/D1 (result to $4016(A5)), then takes
+ * horizontal and vertical ground steps in turn - the direction with the longer way still to go, kept in
+ * $4028(A5), goes first - until both distances are used up. */
+static void ground_move(void)
+{
+    A[5] = 0x108000;
+    SWAP(D[0]); SWAP(D[1]);
+    ng_w8(A[5] + 0x4014, 0);
+    port_call(0x12938, 0x1378A);
+    ng_w32(A[5] + 0x4016, D[7]);
+    if (W(D[7]) == 0x38) { PORT_UNTESTED("mslugx ground_move: class $38 at the start"); ng_w8(A[5] + 0x4014, 1); }
+    SWAP(D[0]); SWAP(D[1]);
+    ng_w32(A[5] + 0x4028, 0);
+    bool h;
+    if (D[2]) h = true; else if (D[3]) h = false; else goto end;
+    for (;;) {
+        if (!h) {
+            port_call(0x1351A, 0x137B4);
+            if (!D[3]) { if (!D[2]) break; h = true; continue; }
+            D[5] = D[2];
+            if (!D[5]) continue;
+            if (S32(D[5]) < 0) D[5] = 0u - D[5];
+            uint32_t v = ng_r32(A[5] + 0x4028) + D[5]; ng_w32(A[5] + 0x4028, v);
+            if (S32(v) >= 0 || B(D[6])) h = true;
+        } else {
+            port_call(0x13214, 0x137DE);
+            if (!D[2]) { if (D[3]) { h = false; continue; } break; }
+            D[5] = D[3];
+            if (!D[5]) continue;
+            if (S32(D[5]) < 0) D[5] = 0u - D[5];
+            uint32_t v = ng_r32(A[5] + 0x4028) - D[5]; ng_w32(A[5] + 0x4028, v);
+            if (S32(v) < 0 || B(D[6])) h = false;
+        }
+    }
+end:
+    if (ng_r16(A[5] + 0x4018) == 0x3C) ng_w16(A[5] + 0x4012, ng_r16(A[5] + 0x4012) | 0x200);
+    rts();
+}
+/* $1448C: moves the object A6 ($13968), stores the result at $28(A6) and the contact bits D6 in its flags
+ * $15/$5F(A6), the ground class in $6C(A6), and updates its position on the screen. */
+static void obj_move_collide(void)
+{
+    port_call(0x13968, 0x14492);
+    for (int i = 0; i < 4; i++) ng_w32(A[6] + 0x28 + 4 * i, D[i]);
+    ng_w32(A[6] + 0x38, A[0]);
+    SETB(D[0], ng_r8(A[6] + 0x15) & 0x3F);
+    SETB(D[1], ng_r8(A[6] + 0x5F) & 0xF8);
+    if (B(D[6]) & 0x80) {
+        PORT_UNTESTED("mslugx obj_move_collide: bit 7 of the contact bits");
+        SETB(D[1], B(D[1]) | 0x80);
+        ng_w8(A[6] + 0x5A, 0x0F);
+    }
+    if (D[6] & 1) SETB(D[0], B(D[0]) | 0x40);
+    if (D[6] & 2) SETB(D[0], B(D[0]) | 0x80);
+    if (D[6] & 4) SETB(D[1], B(D[1]) | 1);
+    if (D[6] & 8) SETB(D[1], B(D[1]) | 4);
+    SETW(D[5], (D[6] & 16) ? 2 : 0);
+    SETB(D[1], B(D[1]) | B(D[5]));
+    ng_w8(A[6] + 0x15, B(D[0]));
+    ng_w8(A[6] + 0x5F, B(D[1]));
+    A[7] -= 12;
+    ng_w32(A[7], D[4]); ng_w32(A[7] + 4, D[6]); ng_w32(A[7] + 8, D[7]);
+    D[7] >>= 8;
+    ng_w16(A[6] + 0x6C, W(D[7]));
+    A[0] = A[6] + 0x28;
+    port_call(0x1ABCC, 0x1450C);
+    if (ng_r8(A[6] + 0x15) & 0x40) port_call(0x1AD8C, 0x1451C);
+    D[4] = ng_r32(A[7]); D[6] = ng_r32(A[7] + 4); D[7] = ng_r32(A[7] + 8);
+    A[7] += 12;
+    rts();
+}
+/* $19E40: counts the objects of A6's list (linked through $08) by their kind $69 (0-8) into the nine
+ * bytes at $4326(A5). */
+static void list_count_kinds(void)
+{
+    D[0] = 0;
+    A[0] = A[5] + 0x4326;
+    ng_w32(A[0], 0); ng_w32(A[0] + 4, 0); ng_w8(A[0] + 8, 0);
+    A[1] = ng_r32(A[6] + 8);
+    for (long n = 0; A[1] != A[6]; n++) {
+        if (n > 100000) { port_log("port: mslugx list_count_kinds: list without end\n"); break; }
+        SETB(D[0], ng_r8(A[1] + 0x69));
+        if (W(D[0]) < 9) ng_w8(A[0] + W(D[0]), ng_r8(A[0] + W(D[0])) + 1);
+        A[1] = ng_r32(A[1] + 8);
+    }
+    rts();
+}
+/* $1AC3C: adds the speed $08/$0C(A0) to the position $00/$04(A0), then obj_world_pos */
+static void obj_advance(void)
+{
+    D[0] = ng_r32(A[0] + 8);  ng_w32(A[0], ng_r32(A[0]) + D[0]);
+    D[0] = ng_r32(A[0] + 12);
+    uint32_t y = ng_r32(A[0] + 4);
+    ng_w32(A[0] + 4, y + D[0]);
+    CPU.x = (uint32_t)(y + D[0]) < y;                 /* the add's carry stays in X */
+    obj_world_pos();
+}
+/* Text layer. $3CF9A writes one character: D0.w = address in the video RAM, D1 = palette (upper byte) and
+ * tile page (lower byte), D2.b = character; D0.w moves on by one column ($20). */
+static void text_put_body(void)
+{
+    SWAP(D[0]);
+    SETW(D[0], W(D[1]));
+    SETB(D[0], B(D[0]) << 4);
+    SETW(D[0], W(D[0]) << 4);
+    SETB(D[0], B(D[2]));
+    ng_w32(0x3C0000, D[0]);
+    SWAP(D[0]);
+    SETW(D[0], W(D[0]) + 0x20);
+    ng_w16(0x3C0000, 0x8200);
+}
+static void text_put(void) { text_put_body(); rts(); }
+/* $3D1B8: next character of the text at A0 into D2.b. Commands start with a backslash: n = next line (D3.w
+ * is the start of the line), c = tile page, p = palette, l = position. false: left through port_tail. */
+static bool text_next_body(void)
+{
+    for (;;) {
+        SETB(D[2], ng_r8(A[0])); A[0]++;
+        if (B(D[2]) != 0x5C) return true;
+        SETB(D[2], ng_r8(A[0])); A[0]++;
+        switch (B(D[2])) {
+        case 0x6E:
+            SETW(D[3], W(D[3]) + 1);
+            if (W(D[3]) >= 0x7500) { port_tail(0x3D20A); return false; }
+            SETW(D[0], W(D[3]));
+            break;
+        case 0x63:
+            SETW(D[1], W(D[1]) & 0xFF00); SETB(D[1], ng_r8(A[0])); A[0]++;
+            break;
+        case 0x70:
+            SETW(D[1], W(D[1]) & 0xFF);
+            SETB(D[7], ng_r8(A[0]) & 0x0F); A[0]++;
+            SETW(D[7], W(D[7]) << 8);
+            SETW(D[1], W(D[1]) | W(D[7]));
+            break;
+        case 0x6C:
+            PORT_UNTESTED("mslugx text: position command");
+            D[3] = ng_r8(A[0]); A[0]++;
+            SETW(D[3], W(D[3]) << 5);
+            SETB(D[3], B(D[3]) + ng_r8(A[0])); A[0]++;
+            SETW(D[3], W(D[3]) + 0x7000);
+            if (W(D[3]) >= 0x7500) { port_tail(0x3D224); return false; }
+            SETW(D[0], W(D[3]));
+            break;
+        default:
+            return true;
+        }
+    }
+}
+static void text_next(void) { if (text_next_body()) rts(); }
+/* $3D244: writes the text at A0 (up to a zero byte) from the address D0.w */
+static void text_string(void)
+{
+    SETW(D[3], W(D[0]));
+    for (;;) {
+        if (!text_next_body()) { PORT_UNTESTED("mslugx text_string: address outside the layer"); return; }
+        if (!B(D[2])) break;
+        text_put_body();
+    }
+    rts();
+}
 /* $11E60: the Y pass of a frame, called in the vertical blank. When a new frame is ready ($1946(A5) differs
  * from $1947(A5)) it walks that frame's draw list through the Y pass table and hides the sprites that are left;
  * still the original code from its second instruction on. For the host renderer the columns the Y pass shows
@@ -1871,6 +2033,13 @@ static const PortRoutine routines[] = {
     { 0x004C24, hit_enter,      "hit_enter",      PORT_IGN_FLAGS | PORT_IGN_STACK },
     { 0x0049E8, hit_query,      "hit_query",      PORT_IGN_FLAGS | PORT_IGN_STACK },
     { 0x011CFE, tile_pass_frame, "tile_pass_frame", TILE_PASS_IGN | PORT_IGN_STACK },   /* the passes leave other data registers */
+    { 0x013776, ground_move,    "ground_move",    PORT_IGN_FLAGS | PORT_IGN_STACK },
+    { 0x01448C, obj_move_collide, "obj_move_collide", PORT_IGN_FLAGS | PORT_IGN_STACK },
+    { 0x019E40, list_count_kinds, "list_count_kinds", PORT_IGN_FLAGS },
+    { 0x01AC3C, obj_advance,    "obj_advance",    0 },
+    { 0x03CF9A, text_put,       "text_put",       PORT_IGN_FLAGS },
+    { 0x03D1B8, text_next,      "text_next",      PORT_IGN_FLAGS },
+    { 0x03D244, text_string,    "text_string",    PORT_IGN_FLAGS | PORT_IGN_STACK },
     /* background */
     { 0x0C714E, bg_load,        "bg_load",        PORT_IGN_FLAGS },
     { 0x0C70FC, bg_load_window, "bg_load_window", PORT_IGN_FLAGS },

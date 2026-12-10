@@ -286,9 +286,15 @@ ground class), `$401C`-`$4022` limits, `$69CC` vertical offset.
 
 - `$0038EC` (6 % in the profile) is the main loop: its share is the work it does while waiting (`$39BA`), which
   the untimed mode leaves out. Not a candidate.
-- What is left is a long tail: no routine above about 1 % of the work. Next by work: `$013776`, `$03CF9A` (text
-  layer), `$01448C`, `$008512` (palette copy in the vertical blank), `$019E40`, `$0C6F9E`; the other animation
-  commands; the rest of the background (`$0C748E`, `$0C6BDE`); `$4762` (the box test `hit_query` calls).
+- What is left is a long tail: no routine above about 0.5 % of the work. Native from it so far: `ground_move`
+  (`$013776`, takes the ground steps in turn), `obj_move_collide` (`$01448C`), `list_count_kinds` (`$019E40`),
+  `obj_advance` (`$01AC3C`), and the text layer: `text_put` (`$03CF9A`), `text_next` (`$03D1B8`, with the
+  backslash commands n, c, p, l), `text_string` (`$03D244`). Not reached by any run: the position command and
+  an address outside the layer in the text, class `$38` at the start of `ground_move`, bit 7 of the contact
+  bits in `obj_move_collide`.
+- Next by work: `$008512` (palette copy in the vertical blank), `$0C6F9E`, `$00469C`, `$0145BC`, `$013CF8`,
+  `$004ED2`, `$0C7CA6`, `$013F82`, `$01945C`; the other animation commands; the rest of the background
+  (`$0C748E`, `$0C6BDE`); `$4762` (the box test `hit_query` calls).
 - The main wait loop stirs the random number, so untimed mode draws other random numbers than the hardware.
 - The test run only covers the start of mission 1 and the attract demos. Four save states of mission 2 (the
   pyramid and its boss, arcade mode) passed all checks as well: `tools/port_test.py --state slot.state --mvs`.
