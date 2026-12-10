@@ -1,6 +1,7 @@
 /* Metal Slug X (set mslugx, NGH 250): port data. Addresses are 68000 addresses in the P-ROM; A5 is the game's
  * variable base $108000. Same engine family as Metal Slug 3 (port_mslug3.c), other addresses. */
 #include "port.h"
+#include <stdlib.h>
 
 /* Loops in which the game waits for time to pass (every instruction of each loop):
  *   $39B0  main loop: stirs the random number at $700C(A5) until the vblank handler sets bit 7 of -$7F75(A5),
@@ -1119,6 +1120,244 @@ static void y_pass_dn_v(void) { y_pass(true,  false, true, false); }
 static void y_pass_dn_v_s(void) { PORT_UNTESTED("mslugx scaled y_pass_dn_v"); y_pass(true,  false, true, true); }
 static void y_pass_dn_hv(void) { y_pass(true,  true,  true, false); }
 static void y_pass_dn_hv_s(void) { PORT_UNTESTED("mslugx scaled y_pass_dn_hv"); y_pass(true,  true,  true, true); }
+/* ---- background ----
+ * A layer (A0) is a plane of 32 sprites, 32 tiles tall, that wraps around: $2C first sprite - 1 (negative: no
+ * sprites), $36/$38 the map column/row of the plane's window, $42 a word per column (upper byte: row shift),
+ * $82 flags, $83 row offset, $84/$86 position on the screen, $88 a long per cell (64 x 32 words, two cells
+ * of a column side by side $40 apart). A map (A1): two pointers (0 = none, -1 = empty) to the tiles and to the
+ * cell data, with the bank in bits 20-23, then width and height in cells; 4 bytes per cell, in columns. */
+static void map_bank(void)                            /* D7 = pointer: selects its bank, D7 = address in the window */
+{
+    SWAP(D[7]);
+    SETW(D[7], (uint16_t)(W(D[7]) >> 4 | W(D[7]) << 12));
+    SETB(D[7], B(D[7]) - 1);
+    ng_w16(A[5] - 0x7FEC, W(D[7]));
+    ng_w16(0x2FFFF0, W(D[7]));
+    for (int n = 0; ng_r8(0x2FFFFF) != B(D[7]); n++)
+        if (n > 100000) { port_log("port: mslugx bg_load: bank %02x does not answer\n", B(D[7])); break; }
+    SETB(D[7], 2);
+    SETW(D[7], (uint16_t)(W(D[7]) << 4 | W(D[7]) >> 12));
+    SWAP(D[7]);
+}
+static void map_bank_home(void)
+{
+    ng_w16(A[5] - 0x7FEC, 1);
+    ng_w16(0x2FFFF0, 1);
+    for (int n = 0; ng_r8(0x2FFFFF) != 1; n++)
+        if (n > 100000) { port_log("port: mslugx bg_load: bank 1 does not answer\n"); break; }
+}
+/* $C714E: loads a rectangle of the map A1 into the layer A0: the tiles into the sprites, the cell data into
+ * the table at $88.
+ *   in  D0.w/D1.w = column/row in the map (12 bits, signed), D2.w/D3.w = columns/rows,
+ *       D4.w/D5.w = column/row of the plane (D5 counts against the sprite's rows)
+ *   out carry set if something was loaded; clear if the rectangle lies outside the map */
+static void bg_load(void)
+{
+    uint32_t a0 = A[0], a1 = A[1];
+    int r;
+    SETW(D[0], S16(W(D[0]) << 4) >> 4);
+    SETW(D[1], S16(W(D[1]) << 4) >> 4);
+    uint16_t mw = ng_r16(a1 + 8), mh = ng_r16(a1 + 10);
+    if (!((uint16_t)(W(D[0]) - mw) & 0x8000)) goto outside;
+    if (!((uint16_t)(W(D[1]) - mh) & 0x8000)) goto outside;
+    if (S16(W(D[0])) < 0) {                           /* starts left of the map */
+        r = S16(W(D[2])) + S16(W(D[0])); SETW(D[2], r); if (r <= 0) goto outside;
+        SETW(D[4], W(D[4]) - W(D[0])); D[0] = 0;
+    }
+    if (S16(W(D[1])) < 0) {
+        r = S16(W(D[3])) + S16(W(D[1])); SETW(D[3], r); if (r <= 0) goto outside;
+        SETW(D[5], W(D[5]) + W(D[1])); D[1] = 0;
+    }
+    SETW(D[7], W(D[0]) + W(D[2]) - mw);
+    if (!(W(D[7]) & 0x8000)) { r = S16(W(D[2])) - S16(W(D[7])); SETW(D[2], r); if (r <= 0) goto outside; }
+    SETW(D[7], W(D[1]) + W(D[3]) - mh);
+    if (!(W(D[7]) & 0x8000)) { r = S16(W(D[3])) - S16(W(D[7])); SETW(D[3], r); if (r <= 0) goto outside; }
+    SETW(D[4], W(D[4]) & 0x1F);
+    SETW(D[5], ~W(D[5]) & 0x1F);
+    A[7] -= 12;                                       /* the original keeps D0-D5 on the stack for the second half */
+    for (int i = 0; i < 6; i++) ng_w16(A[7] + 2 * i, W(D[i]));
+    SETW(D[6], mh);
+    D[7] = ng_r32(a1);
+    if (D[7] == 0xFFFFFFFFu) {                        /* empty map: tile 0 in every cell */
+        PORT_UNTESTED("mslugx bg_load: empty tile map");
+        SETW(D[0], (ng_r16(a0 + 0x2C) + 1) * 2);
+        SETW(D[4], W(D[4]) * 2); SETW(D[5], W(D[5]) * 2);
+        A[3] = a0 + 0x42;
+        do {
+            ng_w8(0x300001, B(D[0]));
+            SETB(D[1], (int8_t)ng_r8(A[3] + W(D[4])) >> 2);
+            SETB(D[1], B(D[1]) + B(D[5]));
+            SETW(D[1], W(D[1]) & 0x3E);
+            SETW(D[7], ((W(D[0]) + W(D[4])) << 5) + W(D[1]));
+            SETW(D[6], W(D[3]));
+            do {
+                SWAP(D[7]); SETW(D[7], 0); ng_w32(0x3C0000, D[7]);
+                D[7] += 0x10000; ng_w32(0x3C0000, D[7]);
+                SWAP(D[7]); SETW(D[7], W(D[7]) - 1 - W(D[1]));
+                SETB(D[1], (B(D[1]) + 2) & 0x3E);
+                SETB(D[7], B(D[7]) + B(D[1]));
+                SETW(D[6], W(D[6]) - 1);
+            } while (W(D[6]));
+            SETW(D[4], (W(D[4]) + 2) & 0x3E);
+            SETW(D[2], W(D[2]) - 1);
+        } while (W(D[2]));
+    } else if (D[7]) {
+        map_bank();
+        A[2] = D[7];
+        SETW(D[7], ng_r16(a0 + 0x2C));
+        if (!(W(D[7]) & 0x8000)) {
+            D[0] = (uint32_t)W(D[6]) * W(D[0]);
+            D[1] &= 0xFFFF; D[0] += D[1]; D[0] <<= 2;
+            A[2] += D[0];
+            SETW(D[6], W(D[6]) << 2);
+            SETW(D[0], (ng_r16(a0 + 0x2C) + 1) * 2);
+            SETW(D[4], W(D[4]) * 2); SETW(D[5], W(D[5]) * 2);
+            A[3] = a0 + 0x42;
+            do {                                      /* columns: one sprite each */
+                SETB(D[1], (int8_t)ng_r8(A[3] + W(D[4])) >> 3);
+                SETB(D[1], B(D[1]) + ng_r8(a0 + 0x83));
+                SETB(D[1], B(D[1]) * 2);
+                SETB(D[1], B(D[1]) + B(D[5]));
+                SETW(D[1], W(D[1]) & 0x3E);
+                SETW(D[7], ((W(D[0]) + W(D[4])) << 5) + W(D[1]));   /* SCB1: 64 words per sprite */
+                A[4] = A[2];
+                SWAP(D[6]); SETW(D[6], W(D[3]));
+                do {                                  /* rows: tile and attribute word, wrapping in the sprite */
+                    SWAP(D[7]); SETW(D[7], ng_r16(A[4])); A[4] += 2; ng_w32(0x3C0000, D[7]);
+                    D[7] += 0x10000; SETW(D[7], ng_r16(A[4])); A[4] += 2; ng_w32(0x3C0000, D[7]);
+                    SWAP(D[7]); SETW(D[7], W(D[7]) - 1 - W(D[1]));
+                    SETB(D[1], (B(D[1]) + 2) & 0x3E);
+                    SETB(D[7], B(D[7]) + B(D[1]));
+                    SETW(D[6], W(D[6]) - 1);
+                } while (W(D[6]));
+                SWAP(D[6]); A[2] += (uint32_t)(int32_t)S16(W(D[6]));
+                SETW(D[4], (W(D[4]) + 2) & 0x3E);
+                SETW(D[2], W(D[2]) - 1);
+            } while (W(D[2]));
+        }
+    }
+    for (int i = 0; i < 6; i++) D[i] = (uint32_t)(int32_t)S16(ng_r16(A[7] + 2 * i));
+    A[7] += 12;
+    map_bank_home();
+    D[7] = ng_r32(a1 + 4);
+    if (D[7] == 0xFFFFFFFFu) {                        /* no cell data: clears the cells */
+        PORT_UNTESTED("mslugx bg_load: empty cell map");
+        SETW(D[4], W(D[4]) << 7); SETW(D[5], W(D[5]) * 2);
+        D[0] = 0;
+        do {
+            ng_w8(0x300001, 0);
+            SETW(D[4], W(D[4]) & 0xF80);
+            A[3] = a0 + 0x88 + W(D[4]);
+            SETW(D[7], W(D[5])); SETW(D[6], W(D[3]));
+            do {
+                SETW(D[7], W(D[7]) & 0x3E);
+                ng_w16(A[3] + W(D[7]), 0); ng_w16(A[3] + 0x40 + W(D[7]), 0);
+                SETW(D[7], W(D[7]) + 2);
+                SETW(D[6], W(D[6]) - 1);
+            } while (W(D[6]));
+            SETW(D[4], W(D[4]) + 0x80);
+            SETW(D[2], W(D[2]) - 1);
+        } while (W(D[2]));
+    } else if (D[7]) {
+        SETW(D[6], ng_r16(a1 + 10));
+        map_bank();
+        D[0] = (uint32_t)W(D[6]) * W(D[0]);
+        D[1] &= 0xFFFF; D[0] += D[1]; D[0] <<= 2;
+        D[7] += D[0];
+        A[2] = D[7];
+        SETW(D[4], W(D[4]) << 7); SETW(D[5], W(D[5]) * 2);
+        do {
+            SETW(D[4], W(D[4]) & 0xF80);
+            A[3] = a0 + 0x88 + W(D[4]);
+            SETW(D[0], W(D[5])); SETW(D[1], W(D[3]));
+            do {
+                SETW(D[0], W(D[0]) & 0x3E);
+                uint32_t c = A[3] + W(D[0]);
+                ng_w8(c, ng_r8(A[2])); ng_w8(c + 0x40, ng_r8(A[2] + 1));
+                ng_w8(c + 1, ng_r8(A[2] + 2)); ng_w8(c + 0x41, ng_r8(A[2] + 3));
+                A[2] += 4;
+                SETW(D[0], W(D[0]) + 2);
+                SETW(D[1], W(D[1]) - 1);
+            } while (W(D[1]));
+            SETW(D[7], (W(D[6]) - W(D[3])) * 4);
+            A[2] += (uint32_t)(int32_t)S16(W(D[7]));
+            SETW(D[4], W(D[4]) + 0x80);
+            SETW(D[2], W(D[2]) - 1);
+        } while (W(D[2]));
+    }
+    map_bank_home();
+    CPU.n = 0; CPU.z = 1; CPU.v = 0; CPU.c = 1;
+    rts();
+    return;
+outside:
+    CPU.c = 0;
+    rts();
+}
+/* $C70FC: the same for a rectangle that is first cut to the plane's window, 32 x 32 cells from $36/$38(A0);
+ * returns without loading if nothing is left. */
+static void bg_load_window(void)
+{
+    int r;
+    SETW(D[6], ng_r16(A[0] + 0x36) - W(D[4]));
+    if (!(W(D[6]) & 0x8000)) {
+        SETW(D[4], W(D[4]) + W(D[6])); SETW(D[0], W(D[0]) + W(D[6]));
+        r = S16(W(D[2])) - S16(W(D[6])); SETW(D[2], r); if (r <= 0) { rts(); return; }
+        D[6] = 0;
+    }
+    SETW(D[6], W(D[6]) + W(D[2]) - 0x20);
+    if (!(W(D[6]) & 0x8000)) {
+        PORT_UNTESTED("mslugx bg_load_window: cut on the right");
+        r = S16(W(D[2])) - S16(W(D[6])); SETW(D[2], r); if (r <= 0) { rts(); return; }
+    }
+    SETW(D[6], ng_r16(A[0] + 0x38) - W(D[5]));
+    if (!(W(D[6]) & 0x8000)) {
+        PORT_UNTESTED("mslugx bg_load_window: cut at the first row");
+        SETW(D[5], W(D[5]) + W(D[6])); SETW(D[1], W(D[1]) - W(D[6]));
+        r = S16(W(D[3])) - S16(W(D[6])); SETW(D[3], r); if (r <= 0) { rts(); return; }
+        D[6] = 0;
+    }
+    SETW(D[6], W(D[6]) + W(D[3]) - 0x20);
+    if (!(W(D[6]) & 0x8000)) {
+        PORT_UNTESTED("mslugx bg_load_window: cut at the last row");
+        r = S16(W(D[3])) - S16(W(D[6])); SETW(D[3], r); if (r <= 0) { rts(); return; }
+    }
+    bg_load();
+}
+/* $C75EE: writes the position of the layer A0 to its 32 sprites when it has changed (bit 7 of $82, layer
+ * shown: bit 0): X from $84, 16 pixels apart, and Y from $86, plus the column's word at $42 for the columns
+ * left of X = 312. */
+static void bg_place(void)
+{
+    /* experiment NGL_BG_WIDE=1: all 32 columns get their height, so the plane shows over its whole width (the
+       picture then differs from the original's video RAM; not for --port-check) */
+    static int bg_wide = -1;
+    if (bg_wide < 0) bg_wide = getenv("NGL_BG_WIDE") != NULL;
+    uint32_t a0 = A[0];
+    if (!(ng_r8(a0 + 0x82) & 1)) { rts(); return; }
+    uint8_t f = ng_r8(a0 + 0x82);
+    ng_w8(a0 + 0x82, f & 0x7F);
+    if (!(f & 0x80)) { rts(); return; }
+    SETW(D[7], ng_r16(a0 + 0x2C));
+    if (W(D[7]) & 0x8000) { rts(); return; }
+    SETW(D[6], W(D[7]) + 0x8401);                     /* SCB4 */
+    SETW(D[7], W(D[7]) + 0x8201);                     /* SCB3 */
+    SWAP(D[7]); SWAP(D[6]);
+    SETW(D[6], ng_r16(a0 + 0x84) << 7);
+    SETW(D[0], ng_r16(a0 + 0x86) << 7);
+    A[1] = a0 + 0x42;
+    D[5] = 0x10000; SETW(D[4], 0x800); SETW(D[3], 0xA000);
+    A[4] = 0x3C0000;
+    for (int i = 0; i < 32; i++) {
+        SETW(D[7], W(D[0]));
+        SETW(D[1], ng_r16(A[1])); A[1] += 2;
+        if ((uint16_t)(W(D[6]) + 0x400) < 0xA000 || bg_wide) SETW(D[7], W(D[7]) + W(D[1]));
+        ng_w32(0x3C0000, D[6]);
+        D[6] += 0x10000; SETW(D[6], W(D[6]) + 0x800);
+        ng_w32(0x3C0000, D[7]);
+        D[7] += 0x10000;
+    }
+    rts();
+}
 /* $11E60: the Y pass of a frame, called in the vertical blank. When a new frame is ready ($1946(A5) differs
  * from $1947(A5)) it walks that frame's draw list through the Y pass table and hides the sprites that are left;
  * still the original code from its second instruction on. For the host renderer the columns the Y pass shows
@@ -1203,6 +1442,10 @@ static const PortRoutine routines[] = {
     { 0x00A0FA, y_pass_dn_h_s, "y_pass_dn_h scaled (table)", TILE_PASS_IGN },
     { 0x00A0FE, y_pass_dn_v_s, "y_pass_dn_v scaled (table)", TILE_PASS_IGN },
     { 0x00A102, y_pass_dn_hv_s, "y_pass_dn_hv scaled (table)", TILE_PASS_IGN },
+    /* background */
+    { 0x0C714E, bg_load,        "bg_load",        PORT_IGN_FLAGS },
+    { 0x0C70FC, bg_load_window, "bg_load_window", PORT_IGN_FLAGS },
+    { 0x0C75EE, bg_place,       "bg_place",       PORT_IGN_FLAGS },
 };
 
 const PortGame port_mslugx = {

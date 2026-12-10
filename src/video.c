@@ -503,6 +503,29 @@ void video_render_line(int vpos, uint32_t *fb)
     const uint16_t *line = sprbuf[vpos & 1];
     for (int i = 0; i < SCREEN_W; i++) pix[i] = line[i] ? (line[i] & 0xFFF) : 0xFFF;
     if (video_host_line && !ng->spr_disable) video_host_line(vpos, pix, sprown[vpos & 1], act_count[vpos & 3]);
+    {   /* diagnostics: NGL_WIDESHOT=file.ppm@frame saves the sprites of that frame over the whole width the chip
+           computes, 512 pixels: the picture (0-319), what lies to its right (320 up) and, wrapping around, to
+           its left (up to 511 = one pixel left of the picture). No text layer. */
+        static int on = -1; static long want; static char path[512]; static uint8_t *img;
+        if (on < 0) {
+            const char *e = getenv("NGL_WIDESHOT"), *at = e ? strrchr(e, '@') : NULL;
+            on = at != NULL;
+            if (on) { want = atol(at + 1); snprintf(path, sizeof path, "%.*s", (int)(at - e), e); img = calloc(512 * SCREEN_H, 3); }
+        }
+        if (on == 1 && (long)ng->frame == want) {
+            int y = vpos - FIRST_VIS_LINE;
+            for (int i = 0; i < 512; i++) {
+                uint32_t c = color_lut[pal[line[i] ? (line[i] & 0xFFF) : 0xFFF]];
+                uint8_t *o = &img[(y * 512 + i) * 3];
+                o[0] = (uint8_t)(c >> 16); o[1] = (uint8_t)(c >> 8); o[2] = (uint8_t)c;
+            }
+            if (y == SCREEN_H - 1) {
+                FILE *f = fopen(path, "wb");
+                if (f) { fprintf(f, "P6\n512 %d\n255\n", SCREEN_H); fwrite(img, 3, 512 * SCREEN_H, f); fclose(f); }
+                on = 2;
+            }
+        }
+    }
 
     if (!ng->fix_disable) {
         int row = (vpos >> 3) & 31, py = vpos & 7;

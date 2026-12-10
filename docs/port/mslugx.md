@@ -81,6 +81,59 @@ Profile heavy-scene: 0.0% of the work outside these routines (bank window, RAM).
 
 These 30 routines: 78.3 % of the work in whole-run.
 
+## Background
+
+A background layer is a wrapping plane of 32 hardware sprites, each 16 pixels wide and up to 32 tiles tall:
+512 x 512 pixels, of which the screen shows 320 x 224. The layers of the first scene use the sprites 1-136
+(ranges such as 1-110, 7-119, 16-127, 24-136 for the 32 columns of different layers).
+
+Layer (A0): `$00`-`$25` position data as in an object (`$1ABCC` works on it), `$26`/`$28` parallax factors with
+fractions in `$2A`/`$2B`, `$2C` first sprite - 1 (negative = none), `$2E` map, `$32`/`$34` offset of the map,
+`$36`/`$38` map column/row of the plane's window of 32 x 32 cells (`$3A`/`$3C` the previous ones), `$42` a
+word per column (upper byte row shift, lower byte the sprite's height in tiles), `$82` flags (bit 0 on, bit 1
+loads tiles when scrolling, bit 7 position changed), `$83` row offset, `$84`/`$86` screen position, `$88` a
+long of cell data per cell. Map (A1): pointers to the tiles and to the cell data (0 = none, -1 = empty; bank
+in bits 20-23), width and height in cells; 4 bytes per cell, stored in columns.
+
+| Address | What | |
+|---|---|---|
+| `$0C75EE` | writes X and Y of the 32 sprites when the position changed | native: `bg_place` |
+| `$0C714E` | loads a rectangle of the map into the plane: tiles to the sprites, cell data to `$88`; carry = loaded | native: `bg_load` |
+| `$0C70FC` | the same, first cut to the plane's window; callers between `$0B58A6` and `$0BDF32` (single scenes) | native: `bg_load_window` |
+| `$0C748E` | scroll: new window origin from the position; loads the columns/rows that entered the window (`$0C6BDE` sets their words at `$42`, then `$0C714E`) | |
+| `$0C741A` | loads the whole window | |
+| `$0C6F9E` | position times the parallax factors, then `$1AC3C` | |
+| `$0C702A` | clears the cell table; `$0C703C` clears the tiles of the layer's sprites in the video RAM | |
+| `$0C70BC` | tells whether a rectangle lies inside the window | |
+
+Checked: 3,530 `bg_place`, 739 `bg_load` and 221 `bg_load_window` calls in the test run without a mismatch,
+and the four save states of mission 2 (they also cover the cut on the left in `bg_load_window`). Not reached
+by any run: maps marked empty (-1) and the other three cuts of `bg_load_window`.
+
+### Wider view (experiment)
+
+The plane is always loaded over its whole width: the window starts 64 pixels left of the picture and ends
+128 pixels right of it (-64 to 448), and the scroll code loads every column that enters it. The game hides
+the columns outside the picture itself: `$0C75EE` adds a column's word from `$42` - which holds the sprite's
+height - to the Y word only for columns with -8 <= X < 312, so the others get height 0.
+
+`NGL_BG_WIDE=1` (with `--port`) makes `bg_place` give all 32 columns their height. `NGL_WIDESHOT=file.ppm@frame`
+then shows the background over all 512 pixels (start and helicopter of mission 1, the train of the demo):
+continuous scenery from 64 pixels left to 128 pixels right of the picture, with the seam where the plane
+wraps at X = 448. The game state (RAM hash per frame) is the same with and without the switch; only the video
+RAM differs.
+
+What a wider screen would still need:
+- the video chip's limit of 96 sprites per line: with all columns shown the backgrounds alone take up to 32
+  sprites per layer, and objects drop out on the chip (visible in the dumps). The host renderer draws the
+  objects without that limit; the backgrounds would have to go there too, or the limit be lifted.
+- objects: their visibility test (`$3F64(A5)`, called by `piece_queue`) and the on-screen tests of the tile and
+  Y pass cut at the 320 pixels. Not looked at: where the game logic itself assumes the 320-pixel view (enemies
+  appearing at the edge, the scroll limits).
+- the view is not centred in the window (64 left, 128 right), so a symmetric wider picture needs the window
+  origin moved (`$FFC0` in `$0C748E`/`$0C741A`) or stays within 64 pixels per side: 448 pixels.
+- a wider picture in the launcher (frame buffer, presentation), and the text layer (HUD), which is 320 wide.
+
 ## Native routines so far
 
 Every call of every native routine matched the original in the test run (`--port-check`). A routine called from
@@ -203,7 +256,7 @@ into); the game state is the same in every frame. Without the untimed mode more 
 where a late Y pass changes sprites while the picture is being drawn.
 
 Still to do (stage 5): scaled pieces in the host renderer (they stay with the chip); the two loops that walk
-the draw list; the routines that hide unused sprites; the background, which is still the chip's.
+the draw list; the routines that hide unused sprites; the background (below), which is still the chip's.
 
 Object layout seen so far (16.16 fixed point): `$00/$04` own position, `$10` parent object, `$14/$18` world
 position, `$1C/$20` world position of the previous frame, `$24` frame stamp, `$25` carry flags, `$2E` shape
@@ -220,7 +273,7 @@ ground class), `$401C`-`$4022` limits, `$69CC` vertical offset.
 ## Open points
 
 - Next candidates by work: `$00698C` (palette manager, 7 %) and `$0113EA` (draw list sort, 6 %); the other
-  animation commands; the background (`$0C75EE`).
+  animation commands; the rest of the background (`$0C748E`, `$0C6BDE`).
 - The main wait loop stirs the random number, so untimed mode draws other random numbers than the hardware.
 - The test run only covers the start of mission 1 and the attract demos. Four save states of mission 2 (the
   pyramid and its boss, arcade mode) passed all checks as well: `tools/port_test.py --state slot.state --mvs`.
