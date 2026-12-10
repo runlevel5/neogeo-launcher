@@ -392,10 +392,25 @@ static bool activate_file(const char *name, uint32_t offset, uint32_t size, uint
    code the dispatcher starts, by its start address, over the frames from..to-1; same file format as
    NGL_PCPROF, so tools/port_map.py reads it. Native routines of the port take no cycles and do not appear:
    the profile shows what is left to the 68000 code. */
+static int fnprof_on = -1; static long fnprof_from, fnprof_to; static char fnprof_path[512];
+static uint64_t *fnprof_sum; static uint32_t *fnprof_cnt;
+static void fnprof_write(void)                /* at frame "to", or at the end of a run that has no translated code left by then */
+{
+    if (fnprof_on != 1) return;
+    FILE *o = fopen(fnprof_path, "w");
+    for (unsigned a = 0; o && a < 0x300000; a++)
+        if (fnprof_cnt[a]) fprintf(o, "%06x %llu %u\n", a, (unsigned long long)fnprof_sum[a], fnprof_cnt[a]);
+    if (o) fclose(o);
+    fnprof_on = 2;
+}
 static void fnprof(uint32_t pc, int64_t cyc)
 {
-    static int on = -1; static long from, to; static char path[512];
-    static uint64_t *sum; static uint32_t *cnt;
+#define on fnprof_on
+#define from fnprof_from
+#define to fnprof_to
+#define path fnprof_path
+#define sum fnprof_sum
+#define cnt fnprof_cnt
     if (on < 0) {
         const char *e = getenv("NGL_FNPROF"), *at = e ? strrchr(e, '@') : NULL;
         on = at && sscanf(at + 1, "%ld-%ld", &from, &to) == 2;
@@ -406,15 +421,20 @@ static void fnprof(uint32_t pc, int64_t cyc)
     }
     if (on != 1) return;
     long f = (long)ng->frame;
-    if (f >= to) {
-        FILE *o = fopen(path, "w");
-        for (unsigned a = 0; o && a < 0x300000; a++) if (cnt[a]) fprintf(o, "%06x %llu %u\n", a, (unsigned long long)sum[a], cnt[a]);
-        if (o) fclose(o);
-        on = 2;
-        return;
-    }
+    if (f >= to) { fnprof_write(); return; }
     if (f >= from && pc < 0x300000 && cyc > 0) { sum[pc] += (uint64_t)cyc; cnt[pc]++; }
+#undef on
+#undef from
+#undef to
+#undef path
+#undef sum
+#undef cnt
 }
+
+/* port.c (lifted code): the translation's modules, and the translated routine that holds pc right now */
+const ngl_module_t *recomp_module_list(int *n) { *n = nmodules; return modules; }
+static inline ng_func_t lookup(uint32_t pc);
+void *recomp_fn_at(uint32_t pc) { return (void *)lookup(pc); }
 
 static inline ng_func_t lookup(uint32_t pc)
 {
@@ -471,8 +491,10 @@ static int64_t line_target;              /* end of the current line; continuous:
 int recomp_overshoot(void) { return (int)(ng_cycles - line_target); }
 /* cycle position in the current line: native code has counted the current instruction already; in an
    interpreter section ng_cycles stands before the Musashi step */
+static int free_pos;                      /* the work phase's place in the line: there the time stands still */
 int recomp_line_pos(void)
 {
+    if (ngl_free_exact) return free_pos;  /* the same for translated and lifted code, which counts no cycles */
     int p = (int)(ng_cycles - line_target) + ngl_cyc_line;
     return in_musashi ? p + ngl_musashi_insn_pos() : p;
 }
@@ -566,6 +588,8 @@ static void accept_irq(void)
 /* run up to cycle pos of the current line (recomp_line_begin starts a line); the line may be split at events
    (raster timer), which the interpreter splits at the same points. ngl_seg_break ends the run after the
    current instruction (a timer write changed the next event). */
+int (*recomp_work_hook)(void);
+static bool in_work_hook;
 int recomp_run_to(int pos)
 {
     int64_t start = ng_cycles, target = line_target - ngl_cyc_line + pos;
@@ -582,6 +606,17 @@ int recomp_run_to(int pos)
             ng_cycles = target;
             break;
         }
+        if (recomp_work_hook && !ngl_free_exact && !in_work_hook) {
+            /* --untimed-exact: the work phase starts as soon as the program is outside a wait loop - at the
+               interrupt it waited for, or where it leaves the loop - and ends at the next one */
+            in_work_hook = true;
+            CPU.pc |= ng_pc_hi;
+            int did = recomp_work_hook();
+            in_work_hook = false;
+            if (did == 2) { ng_cycles = target; break; }          /* asleep at a wait loop */
+            if (did) { ngl_seg_break = 0; continue; }
+            CPU.pc &= 0xFFFFFF;
+        }
         uint32_t pc = CPU.pc;                         /* 24 bits for lookup and routines */
         if (pc >= 0xC00000 && pc < 0xD00000) {        /* BIOS-HLE */
             to_musashi();
@@ -596,6 +631,12 @@ int recomp_run_to(int pos)
         }
         if (ngl_free_exact == 2 && port_lift_try()) { ng_cycles = target; continue; }   /* lifted code, as one step */
         ng_func_t fn = lookup(pc);
+        if (ngl_port_only && fn) {
+            /* the routines are lifted ones: they count no time, so they only run as steps of the work phase
+               (above). Here the program stands at a wait loop it may not pass yet: the step is over. */
+            ng_cycles = target;
+            continue;
+        }
         if (fn && verify_enabled) {
             ng_cpu_t s0 = CPU;
             int64_t c0 = ng_cycles; uint64_t i0 = ng_icount;
@@ -737,7 +778,7 @@ int recomp_run_to(int pos)
         int64_t c0 = ng_cycles;
         do {                                           /* instruction by instruction up to the next
                                                           translation */
-            int done = m68k_execute(1);
+            int done = m68k_execute(1); ngl_interp_count++;
             ng_cycles += done > 0 ? done : 4;
             pc = m68k_get_reg(NULL, M68K_REG_PC) & 0xFFFFFF;
         } while (ng_cycles < target && !ngl_seg_break && !lookup(pc) && !(pc >= 0xC00000 && pc < 0xD00000) &&
@@ -781,6 +822,7 @@ int recomp_run_free_step(void)
     ng_cycles = c0;
     ngl_seg_break = 0;
     ngl_free_exact = ngl_port_lifted ? 2 : 1;
+    free_pos = pos;
     recomp_run_to(pos);
     ngl_free_exact = 0;
     ngl_seg_break = 0;
@@ -835,7 +877,7 @@ bool recomp_run_until_return(bool hooks)
         in_musashi = true;
         uint32_t a7;
         do {
-            int done = m68k_execute(1);
+            int done = m68k_execute(1); ngl_interp_count++;
             ng_cycles += done > 0 ? done : 4;
             pc = m68k_get_reg(NULL, M68K_REG_PC) & 0xFFFFFF;
             a7 = m68k_get_reg(NULL, M68K_REG_A7);
@@ -851,6 +893,8 @@ bool recomp_run_until_return(bool hooks)
 
 void recomp_stats(void)
 {
+    if (fnprof_on < 0) fnprof(0, 0);              /* a run without any translated code: still writes its (empty) profile */
+    fnprof_write();
     if (verify_enabled)
         port_log("verify: %llu blocks checked, %llu mismatches, %llu with a different cycle count, %llu skipped due to I/O\n",
                  (unsigned long long)vf_blocks, (unsigned long long)vf_mismatch, (unsigned long long)vf_cycdiff, (unsigned long long)vf_skipped);

@@ -36,37 +36,114 @@ static bool in_reference;                 /* the original code is running for a 
 
 /* ---- lifted code ---- */
 typedef void (*LiftFn)(void);
-typedef struct { uint32_t pc; LiftFn fn; } LiftEntry;
 int ngl_lift_budget, ngl_free_exact, ngl_port_lifted;
+int ngl_port_only; unsigned long long ngl_interp_count;
+int ngl_lift_pass;                        /* the next wait loop instruction is carried out, not handed back */
 #define LIFT_BUDGET 4000000
 static const char *lift_path;
 static LiftFn *lift_map;                  /* per word address below $100000 */
-static const LiftEntry *lift_tab; static size_t lift_n;
+static const ngl_module_t *lift_mods; static int lift_nmods; static size_t lift_n;
 static uint64_t lift_runs, lift_routines, lift_native, lift_dropped;
 void port_lift_set(const char *path) { lift_path = path; }
+/* Above the first MiB an address does not say which routine it is: the bank ROMs share the window at $200000,
+   and the game copies code into its RAM. The translation knows what is there right now, so the lifted
+   routine is found through the translated one (the two libraries have the same modules and tables). */
+#define PAIR_SLOTS 0x20000
+static struct { void *key; LiftFn fn; } *pair_map;
+static inline uint32_t pair_hash(void *t) { return (uint32_t)((uintptr_t)t >> 2) * 2654435761u >> 15; }
+static LiftFn lift_pair_fn(uint32_t pc)
+{
+    void *t = pair_map ? recomp_fn_at(pc) : NULL;
+    if (!t) return NULL;
+    for (uint32_t h = pair_hash(t); ; h++) {
+        h &= PAIR_SLOTS - 1;
+        if (!pair_map[h].key) return NULL;
+        if (pair_map[h].key == t) return pair_map[h].fn;
+    }
+}
+/* the lifted routine that holds pc, or NULL */
+static inline LiftFn lift_fn(uint32_t pc)
+{
+    if (!lift_map || (pc & 1)) return NULL;
+    if (pc < 0x100000) return lift_map[pc >> 1];
+    if (pc < 0x300000) return lift_pair_fn(pc);
+    return NULL;
+}
 
 static void lift_drop(LiftFn fn)          /* a routine the lifted mode must not run: all its addresses */
 {
-    for (size_t i = 0; i < lift_n; i++)
-        if (lift_tab[i].fn == fn && lift_tab[i].pc < 0x100000) lift_map[lift_tab[i].pc >> 1] = NULL;
+    for (uint32_t h = 0; pair_map && h < PAIR_SLOTS; h++) if (pair_map[h].fn == fn) pair_map[h].fn = NULL;
+    const ngl_module_t *m = &lift_mods[0];
+    for (size_t i = 0; i < *m->count; i++)
+        if ((LiftFn)m->table[i].fn == fn && m->table[i].addr < 0x100000) lift_map[m->table[i].addr >> 1] = NULL;
 }
 
 static void lift_load(void)
 {
     void *lib = plat_dlopen(lift_path);
-    const LiftEntry *t = lib ? plat_dlsym(lib, "ngl_lift_table") : NULL;
-    const size_t *n = lib ? plat_dlsym(lib, "ngl_lift_count") : NULL;
-    if (!t || !n) { port_log("port: cannot load the lifted code %s\n", lift_path); return; }
-    lift_tab = t; lift_n = *n;
+    const ngl_module_t *lm = lib ? plat_dlsym(lib, "ngl_modules") : NULL;
+    const int *ln = lib ? plat_dlsym(lib, "ngl_nmodules") : NULL;
+    int tn = 0;
+    const ngl_module_t *tm = recomp_module_list(&tn);
+    if (!lm || !ln) { port_log("port: cannot load the lifted code %s\n", lift_path); return; }
+    if (!tm || tn != *ln) { port_log("port: the lifted code %s was not made from this translation (%d modules, %d here)\n", lift_path, *ln, tn); return; }
+    for (int i = 0; i < tn; i++)
+        if (*tm[i].count != *lm[i].count || tm[i].base != lm[i].base || tm[i].hash != lm[i].hash) {
+            port_log("port: the lifted code %s was not made from this translation (module %d)\n", lift_path, i);
+            return;
+        }
+    const int *direct = plat_dlsym(lib, "ngl_lift_direct"), *nh = plat_dlsym(lib, "ngl_lift_nhooks");
+    const uint32_t *hk = plat_dlsym(lib, "ngl_lift_hooks");
+    if (direct && *direct && nh && hk)            /* its C calls go past the dispatcher: only right for the routines it knew */
+        for (int i = 0; game && i < game->nroutines; i++) {
+            bool known = false;
+            for (int k = 0; k < *nh && !known; k++) known = hk[k] == game->routines[i].addr;
+            if (!known) {
+                port_log("port: the lifted code %s does not know the native routine %s ($%06x) - lift it again (tools/port_lift.py)\n",
+                         lift_path, game->routines[i].name, game->routines[i].addr);
+                return;
+            }
+        }
+    lift_mods = lm; lift_nmods = tn;
     lift_map = calloc(0x80000, sizeof *lift_map);
+    lift_n = *lm[0].count;
     for (size_t i = 0; i < lift_n; i++)
-        if (t[i].pc < 0x100000 && !(t[i].pc & 1)) lift_map[t[i].pc >> 1] = t[i].fn;
-    /* routines with a wait loop stay translated code: there the time has to pass */
+        if (lm[0].table[i].addr < 0x100000 && !(lm[0].table[i].addr & 1)) lift_map[lm[0].table[i].addr >> 1] = (LiftFn)lm[0].table[i].fn;
+    pair_map = calloc(PAIR_SLOTS, sizeof *pair_map);
+    size_t npair = 0;
+    for (int m = 1; m < tn; m++)
+        for (size_t i = 0; i < *tm[m].count && npair < PAIR_SLOTS / 2; i++) {
+            void *tr = (void *)tm[m].table[i].fn;
+            for (uint32_t h = pair_hash(tr); ; h++) {
+                h &= PAIR_SLOTS - 1;
+                if (pair_map[h].key == tr) break;
+                if (!pair_map[h].key) { pair_map[h].key = tr; pair_map[h].fn = (LiftFn)lm[m].table[i].fn; npair++; break; }
+            }
+        }
+    port_log("port: lifted code: %d modules, %zu routine(s) of the bank ROMs and of the code in RAM\n", tn, npair);
+    /* Wait loops: there the program sleeps. Lifted code made with the port's list of them (port_lift.py
+       --game) hands back when it arrives at one; otherwise the routines that hold one stay translated code. */
+    const int *made = plat_dlsym(lib, "ngl_lift_waits");
     int waits = 0;
-    for (int i = 0; game && i < game->nyield; i++)
-        if (game->yield[i] < 0x100000 && lift_map[game->yield[i] >> 1]) { lift_drop(lift_map[game->yield[i] >> 1]); waits++; }
+    for (int i = 0; game && i < game->nyield; i++) {
+        if (game->yield[i] >= 0x100000 || !lift_map[game->yield[i] >> 1]) continue;
+        waits++;
+        if (!(made && *made)) lift_drop(lift_map[game->yield[i] >> 1]);
+    }
     ngl_port_lifted = 1;
-    port_log("port: lifted code: %zu instruction addresses, %d routine(s) with wait loops left out\n", lift_n, waits);
+    if (made && *made) port_log("port: lifted code: %zu instruction addresses, hands back at %d wait loop instruction(s)\n", lift_n, *made);
+    else port_log("port: lifted code: %zu instruction addresses, %d routine(s) with wait loops left out\n", lift_n, waits);
+}
+
+/* a wait loop instruction? (per word address below $100000; asked once per lifted routine) */
+static bool lift_at_wait(uint32_t pc)
+{
+    static uint8_t *bit;
+    if (!bit) {
+        bit = calloc(0x80000, 1);
+        for (uint32_t a = 0; a < 0x100000; a += 2) bit[a >> 1] = port_is_yield(a);
+    }
+    return bit[pc >> 1];
 }
 
 /* Runs lifted routines (and the hand-written native ones) from CPU.pc on, one after the other, until the
@@ -74,7 +151,7 @@ static void lift_load(void)
 bool port_lift_try(void)
 {
     uint32_t pc = CPU.pc & 0xFFFFFF;
-    if (!lift_map || pc >= 0x100000 || (pc & 1) || !lift_map[pc >> 1]) return false;
+    if (!lift_fn(pc) || (port_is_yield(pc) && !ngl_lift_pass)) return false;
     int64_t c0 = ng_cycles;
     ngl_lift_budget = LIFT_BUDGET;
     lift_runs++;
@@ -82,9 +159,10 @@ bool port_lift_try(void)
         ng_pc_hi = CPU.pc & 0xFF000000u;
         CPU.pc &= 0xFFFFFF;
         pc = CPU.pc;
-        if (CPU.stopped || pc >= 0x100000 || (pc & 1)) break;
+        if (CPU.stopped || (pc & 1)) break;
+        if ((pc < 0x100000 ? lift_at_wait(pc) : port_is_yield(pc)) && !ngl_lift_pass) break;   /* a wait loop: the host decides */
         if (port_hooked(pc)) { port_dispatch(pc); lift_native++; continue; }
-        LiftFn fn = lift_map[pc >> 1];
+        LiftFn fn = lift_fn(pc);
         if (!fn) break;
         fn();
         lift_routines++;
@@ -106,8 +184,8 @@ bool port_lift_try(void)
    lifted code is in use */
 bool port_lift_one(uint32_t pc)
 {
-    if (!lift_map || pc >= 0x100000 || (pc & 1) || !lift_map[pc >> 1]) return false;
-    LiftFn fn = lift_map[pc >> 1];
+    LiftFn fn = lift_fn(pc);
+    if (!fn || (port_is_yield(pc) && !ngl_lift_pass)) return false;
     ngl_lift_budget = LIFT_BUDGET;
     fn();
     lift_routines++;
@@ -433,6 +511,8 @@ void port_stats(void)
         port_log("port: lifted code: %llu runs, %llu routine entries, %llu native routine calls in them, %llu routine(s) dropped\n",
                  (unsigned long long)lift_runs, (unsigned long long)lift_routines, (unsigned long long)lift_native,
                  (unsigned long long)lift_dropped);
+    if (ngl_port_only)
+        port_log("port: lifted code only, no translation loaded: %llu instruction(s) run by the 68000 interpreter\n", ngl_interp_count);
     if (!game || !ngl_port) return;
     if (ngl_port_probe) {
         port_log("port: constructed inputs: %llu compared, %llu mismatches, %llu not comparable\n",

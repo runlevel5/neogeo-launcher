@@ -9,6 +9,8 @@ Runs the game headless with the same scripted input several times and checks:
   4. --port-render-limit           (games with a host renderer) same game state, same picture as the video chip
   5. --port-lift                   (if lift.so lies beside the game library) lifted code gives the same game
                                    state and picture in every frame as the translated code
+  7. --port-only                   (with lift.so) the lifted code alone, without the translation: same game state
+                                   and picture in every frame, and no instruction run by the 68000 interpreter
   6. --port-probe                  (games with constructed inputs) the paths no run reaches: native routine and
                                    original give the same result from inputs made to take them
 The launcher is taken from NGL_BIN_DIR or build/. Output files go to a temporary folder.
@@ -104,6 +106,16 @@ if os.path.exists(lift):
         result(diff == 0, '--port-lift: %s differs from --untimed-exact --port in %d of %d frames' % (what, diff, len(pa) - 1))
     for l in out.splitlines():
         if 'lifted' in l or l.startswith('untimed:'): print('      ' + l)
+    # the lifted code alone, loaded in place of the translation
+    cmd_lib, a.lib = a.lib, None
+    out = run('onl', '--port-only', lift)
+    a.lib = cmd_lib
+    for ext, what in (('hash', 'game state'), ('pic', 'picture')):
+        pa = open(os.path.join(tmp, 'exa.' + ext)).read().split('\n'); pb = open(os.path.join(tmp, 'onl.' + ext)).read().split('\n')
+        diff = sum(1 for x, y in zip(pa, pb) if x != y) + abs(len(pa) - len(pb))
+        result(diff == 0, '--port-only: %s differs from --untimed-exact --port in %d of %d frames' % (what, diff, len(pa) - 1))
+    n = [l for l in out.splitlines() if 'run by the 68000 interpreter' in l]
+    result(n and ' 0 instruction(s)' in n[0], '--port-only: ' + (n[0].split('loaded: ')[-1] if n else 'no count of interpreted instructions'))
 out = run('prb', '--recomp', a.lib, '--port-probe')
 tot = [l for l in out.splitlines() if l.startswith('port: constructed inputs:')]
 if tot:

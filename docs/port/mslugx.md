@@ -10,7 +10,7 @@ Tools and the test run are the same as for Metal Slug 3 (`mslug3.md`); the test 
 |---|---|---|
 | `$0022AC` | vblank interrupt handler | vector `$64` |
 | `$002322` | timer interrupt handler | vector `$68`; not checked whether it runs |
-| `$0039B0` | main loop: stirs the random number at `$700C(A5)` until the vblank handler sets bit 7 of `-$7F75(A5)`, then one logic tick from `$003A42` | idle addresses `$39B0`, `$39B6`, `$3A38`, `$3A3E` |
+| `$0039B0` | main loop: adds to the counter at `$700C(A5)` (every 65th pass runs the cartridge's protection check, `$39BA`-`$3A34`) until the vblank handler sets bit 7 of `-$7F75(A5)`, then one logic tick from `$003A42` | idle addresses `$39B0`, `$39B6`, `$3A38`, `$3A3E` |
 | `$001B4C`, `$001B8C` | sound commands with handshake over `$320000`, with a time limit | disassembly |
 | `$003BB0` | sends data bit by bit through `(A4)`, several frames of work | disassembly; untimed mode falls back to the clock there |
 | `$10091C` | routine in work RAM that waits for the vblank handler | disassembly of a RAM dump |
@@ -346,7 +346,7 @@ redesign comes after. First step: every routine as a native routine that keeps t
 registers, flags and memory layout - like the hand-written ones. That cannot be done by hand (4,809 routines,
 897 of them run in the test run), so a converter does it.
 
-`tools/port_lift.py <work dir>` reads the translator's C code for the first MiB (`gen/m0`) and writes it again
+`tools/port_lift.py <work dir> --game mslugx` reads the translator's C code for the first MiB (`gen/m0`) and writes it again
 without the 68000's time: the cycle counting and the event check after every instruction go, the routine
 itself stays. A check remains at every taken branch; it counts a budget down, so a loop that waits for time
 hands back instead of running for ever. Result: `lift/*.c` and `lift.so` in the work folder (derived from the
@@ -354,7 +354,7 @@ game, stays local): 39,148 pieces of code, 200,319 instructions.
 
 `--port-lift lift.so` (with `--recomp game.so`) loads it. In the untimed mode's work phase the dispatcher
 then runs lifted routines one after the other - and the hand-written native routines where there is one -
-until the program reaches code that is not lifted: a routine with a wait loop, the BIOS, the bank ROM, RAM.
+until the program reaches code that is not lifted: a wait loop, the BIOS, the bank ROM, RAM.
 Calls that native routines make into the game's code use the lifted routines too. A status register write
 ends the run, so interrupts are taken where the 68000 takes them.
 
@@ -372,21 +372,103 @@ comparison when `lift.so` lies beside the game library.
 | translated code only | 1,604 million |
 | 90 hand-written native routines | 303 million (19 %) |
 | plus lifted code | 15 million (0.9 %) |
+| plus handler and main loop lifted | 52 thousand (bank ROM only) |
 
-What is still translated code, on purpose for now: the vertical blank handler and what it calls directly
-(`$0022AC`, `$0036CC`, `$03CB3A`, `$0026FA`, `$0121DA`, `$00272A`), because it runs while the time passes, and
-the main loop (`$0038EC`), which holds the wait loop.
+The vertical blank handler and the main loop were the 15 million: the handler because it started while the
+time passed, the main loop because a routine that holds a wait loop was left out as a whole. Both are lifted
+now:
+
+- `port_lift.py --game mslugx` takes the port's list of wait loop instructions (`yield` in `port_mslugx.c`)
+  and makes the routines hand back on arriving at one (`WAIT(addr)` in the code). No routine is left out
+  any more; the main loop runs lifted from one wait to the next.
+- The work phase of `--untimed-exact` no longer starts at the end of the scanline but at once: the dispatcher
+  asks before every dispatch of the timed run (`recomp_work_hook`), so the timed run only ever executes
+  wait loops. The interrupt the program waits for is taken there, and its handler is the first thing the
+  work phase runs.
+- A write to the sound latch carries its place in the line. Translated code counted the instruction's
+  cycles into it, lifted code cannot, and the sound CPU's RAM differed between the two (game state and
+  picture did not). The place in the line now stands still for the whole work phase, for both.
+
+At that point the translated code that still ran with `--port-lift` was the wait loops themselves
+(`$0039B0`-`$003A3E`: all the time the 68000 has left, 2,471 million cycles) and 52 thousand cycles in the
+bank ROM. The next steps took the 68000's clock and the translation out altogether.
+
+### No loop waits by the clock
+
+How often a wait loop spins on the hardware depends on the 68000's speed, so a program without the 68000's
+time needs a rule. `--untimed-exact` now has one, the same for translated and lifted code (`exact_work` in
+`main.c`). The program only works and sleeps:
+
+- work: step by step, the time standing still, until the program arrives at a wait loop;
+- sleep: no instruction runs while the time passes, until an interrupt is taken (its handler is work) or the
+  next frame starts (so that a loop that waits for something else - the sound CPU's answer - cannot sleep for
+  ever);
+- then the loop is passed once: its instructions run as work, and the program either leaves the loop or comes
+  back to an instruction it has passed since it woke, where it sleeps again.
+
+Lifted routines hand back at a wait loop instruction (`WAIT`) and carry out exactly one when they are entered
+with `ngl_lift_pass` set. The main wait loop (`$39B0`) does not stir a random number, as these notes said
+before: every 65th pass it runs the cartridge's protection check and counts `$700A(A5)` on. With the rule it
+makes two passes a frame instead of about 3,000; the check still runs, about twice a second. `$2622`, a
+branch to itself where the start-up ends and the interrupts take over, joined the list of wait loops.
+The work phase starts with the first instruction (the start-up is work too), so there is no timed run at all.
+
+### All modules, and the lifted code alone
+
+`port_lift.py` lifts every module of the translation: the first MiB, the four bank ROMs and the 95 pieces of
+code the game copies into its RAM (100 modules, 41,460 routines, 220,297 instructions). The library carries
+the translation's own module list and entry tables (`ngl_modules`) with the lifted routines in them. Above
+the first MiB an address does not say which routine it is (the banks share a window, RAM is written), so
+with `--port-lift` the launcher finds the lifted routine through the translated one that is there right now.
+
+`--port-only lift.so` loads the lifted library in place of the translation: the same runtime (bank tables,
+RAM modules by their bytes), every routine a lifted one, no `game.so`. The launcher counts the instructions
+the 68000 interpreter executes and prints the number at the end. Seven of the save states still reached
+addresses the translation had never seen (8 to 297 instructions); the translator's learn step
+(`--learn <work dir>` while playing, then `recomp_ngcd.py --learn`) added them. Since then: 0 instructions on
+the test run and all twenty-four save states.
+
+Checks 5 and 7 of `tools/port_test.py`: game state (RAM, video RAM and the sound CPU's RAM) and picture are
+identical in every frame between `--untimed-exact --port` (translated code), `--port-lift` and
+`--port-only`, and the interpreter's count is 0.
+
+### Calls as C calls
+
+A call of a routine in the first MiB is a C call of that routine's function (`CALL_FN`, `CALL_ABS_FN`,
+`CALL_REL_FN`; 20,902 calls), and a call of a routine with a hand-written native version calls
+`port_dispatch` (`CALL_NATIVE`...). When the program is back at the instruction after the call, the caller
+goes on. Anything else - a wait loop, a status register write, a STOP, a return to somewhere else, a native
+routine that is switched off in a check run - goes back to the dispatcher, which continues from the 68000's
+state as before. That is the same program because nothing of the 68000's state lives in C variables across
+instructions: going on after the call and being entered again at that address are the same thing. The
+library lists the addresses it took to have a native routine; the launcher refuses it if the port has got
+another one since (lift again). Calls into the bank ROMs, into RAM and through registers stay the
+dispatcher's.
+
+### Without the interpreter
+
+`cmake -DNGL_NO_INTERPRETER=ON` builds the launcher without Musashi. `src/m68k_none.c` stands in for its
+interface: it keeps the registers in Musashi's own structure, because the BIOS replacement and the save
+states read and write the CPU through that interface (so states of both builds load in both), does the
+reset, and counts instead of executing. That build has no 68000 instruction handler in it (the normal one
+has 1,967) and runs `--port-only` with the same result in every frame as the normal build: test run and four
+save states compared.
+
+What that build cannot do: run a game without lifted code, the interpreter comparisons (check 1 of the
+test), and code that has no lifted routine - it says so and goes on without executing it.
 
 The lifted code is written in a readable form: one statement per line, the registers as `D0`-`A7`, writes to
 a register's lower word or byte as `SET_W`/`SET_B`, hexadecimal offsets, the instruction as a comment on its
-label, and the ways a routine is entered and left as macros (`ENTRY`, `CALL`, `CALL_ABS`, `RETURN`, `BRANCH`,
+label, and the ways a routine is entered and left as macros (`ENTRY`, `CALL`, `CALL_ABS`, `CALL_FN`, `WAIT`, `RETURN`, `BRANCH`,
 `CONTINUE_AT` in `lift_common.h`); calls of hand-written native routines carry their names. A temporary
 that is used once, in the next statement, is folded into it when it stays the first thing the statement
 evaluates, so most instructions are one line: `D0 = ng_add32(ng_r32(A0 + 0x14), D0);`.
 
 That this form is the same program is proven, not assumed: `port_lift.py --verify` also builds the plain
 form (the translator's text with only the time taken out) and compares the object files byte by byte. All
-eight are identical. Two things were tried and left out because they did not pass that test, although the
+800 (eight per module, 100 modules) are identical. The compiler writes a helper function it did not inline
+where the file first uses it, and the readable form can use two helpers in another order than the plain one;
+the header names them all once in a fixed order, which takes that out of the comparison. Two things were tried and left out because they did not pass that test, although the
 code they compile to is equivalent: folding two register reads in another order than they were read, and
 folding into `SET_W`/`SET_B`.
 
@@ -411,7 +493,9 @@ Limits:
 - Next by work: `$008512` (palette copy in the vertical blank), `$0C6F9E`, `$00469C`, `$0145BC`, `$013CF8`,
   `$004ED2`, `$0C7CA6`, `$013F82`, `$01945C`; the other animation commands; the rest of the background
   (`$0C748E`, `$0C6BDE`); `$4762` (the box test `hit_query` calls).
-- The main wait loop stirs the random number, so untimed mode draws other random numbers than the hardware.
+- The main wait loop counts at `$700C(A5)` and runs the cartridge's protection check on every 65th pass; in
+  `--untimed-exact` it makes two passes a frame (see "No loop waits by the clock"). `$700A(A5)`, which the check
+  counts on, is read in other places too (not followed up): whatever depends on it differs from the hardware.
 - Test coverage: the test run (start of mission 1, the attract demos) and twenty-four save states in arcade
   mode (`tools/port_test.py --state slot.state --mvs`, 6,000 frames each): four of mission 2, five of mission
   3, four of mission 4, six of mission 5 and five of mission 6 (the last one). All checks (nine with the constructed inputs below) pass on all twenty-five runs. The states of

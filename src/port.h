@@ -53,6 +53,8 @@ void port_stats(void);
  * library of their own. They run in the untimed mode's work phase, in place of the translated code. */
 extern int ngl_lift_budget;                   /* taken branches left before a lifted routine hands back */
 extern int ngl_port_lifted;                   /* --port-lift: lifted code is loaded and used */
+extern int ngl_port_only;                     /* --port-only: the lifted code is the game library; no translation */
+extern unsigned long long ngl_interp_count;   /* instructions the 68000 interpreter has executed */
 extern int ngl_free_exact;                    /* work phase in single steps: 1 translated code, 2 lifted code */
 void port_lift_set(const char *path);         /* --port-lift FILE, before port_init */
 bool port_lift_one(uint32_t pc);              /* one lifted routine from pc, if there is one */
@@ -76,6 +78,11 @@ int  port_tick_vblanks(int *normal);         /* vblanks the last logic tick took
 
 /* recomp_rt.c */
 void recomp_run_free(int cyc);
+void *recomp_fn_at(uint32_t pc);
+/* asked before every dispatch of the timed run: 0 = go on, 1 = it ran a work phase, 2 = the program sleeps
+   (the rest of the time slice passes without an instruction) */
+extern int (*recomp_work_hook)(void);
+extern int ngl_lift_pass;                     /* the next wait loop instruction is carried out, not handed back */
 int  recomp_run_free_step(void);
 bool recomp_cpu_stopped(void);
 bool recomp_run_until_return(bool hooks);

@@ -319,26 +319,66 @@ static int line_now(void) { return ngl_pos_of(line_now_raw()); }
 #define UNTIMED_CHUNK 512
 #define UNTIMED_MAX   (8 * LINES_PER_FRAME * M68K_CYC_PER_LINE / UNTIMED_CHUNK)
 int ngl_mus_stopped(void);
+/* --untimed-exact with the translated game. The program only works and sleeps; no loop waits by the clock:
+ *   - work: step by step, the time standing still, until the program arrives at a wait loop;
+ *   - sleep: at the wait loop no instruction runs while the time passes, until an interrupt is taken (its
+ *     handler is work) or, so that a loop which waits for something else cannot sleep for ever, the next
+ *     frame starts;
+ *   - then the loop is passed once: its instructions run as work, and the program either leaves the loop or
+ *     comes back to an instruction it has passed since it woke, where it sleeps again.
+ * How often a wait loop spins on the hardware depends on the 68000's speed; here it is once per wake, the
+ * same for translated and lifted code. Called by the dispatcher before every dispatch of the timed run
+ * (recomp_work_hook) and at the end of every line. Returns 0 = timed (only after the safeguard below, with
+ * translated code), 1 = worked, 2 = asleep.
+ * The limit is only a safeguard against a wait loop the port data does not know (200 frames of work). */
+static bool exact_armed;
+static int exact_work(void)
+{
+    static bool first = true;
+    if (first || ngl_port_only) exact_armed = true;      /* works from the first instruction; lifted code alone has
+                                                            no clock, so there is never a timed run */
+    first = false;
+    static uint32_t passed[16]; static int npassed;      /* wait loop instructions passed since the wake */
+    static bool woken; static uint64_t frame_seen = ~0ull;
+    uint32_t pc = recomp_current_pc() & 0xFFFFFF;
+    if (recomp_cpu_stopped()) return 0;
+    if (port_is_yield(pc)) {
+        if (!exact_armed) { exact_armed = true; woken = false; npassed = 0; }
+        if (!woken && frame_seen != ng->frame && ng->vpos == 0) woken = true;   /* a new frame */
+        frame_seen = ng->frame;
+        if (!woken) return 2;
+    } else {
+        if (!exact_armed) return 0;
+        if (!woken) { woken = true; npassed = 0; }       /* an interrupt was taken */
+    }
+    int64_t left = 200LL * LINES_PER_FRAME * M68K_CYC_PER_LINE;
+    while (left > 0) {
+        if (recomp_cpu_stopped()) return 1;
+        pc = recomp_current_pc() & 0xFFFFFF;
+        if (port_is_yield(pc)) {
+            bool again = !woken;
+            for (int i = 0; i < npassed; i++) again |= passed[i] == pc;
+            if (again) { woken = false; npassed = 0; return 2; }
+            if (npassed < 16) passed[npassed++] = pc;
+            ngl_lift_pass = 1;
+        } else if (!woken) { woken = true; npassed = 0; }   /* an interrupt taken inside the work phase */
+        left -= recomp_run_free_step();
+        ngl_lift_pass = 0;
+    }
+    exact_armed = false;
+    port_log("untimed: no wait loop reached after 200 frames of work, PC=%06x (frame %llu) - %s\n",
+             recomp_current_pc() & 0xFFFFFF, (unsigned long long)ng->frame,
+             ngl_port_only ? "goes on in the next time slice" : "timed until the next one");
+    return ngl_port_only ? 2 : 1;
+}
+
 static void untimed_catch_up(void)
 {
     static bool armed; static int reported;
+    if (ngl_untimed == 2 && recomp_active()) { exact_work(); return; }
     uint32_t pc = (recomp_active() ? recomp_current_pc() : m68k_get_reg(NULL, M68K_REG_PC)) & 0xFFFFFF;
     if (port_is_yield(pc)) { armed = true; return; }
     if (!armed) return;
-    if (ngl_untimed == 2 && recomp_active()) {
-        /* exact: step by step up to the first instruction of a wait loop. The limit is only a safeguard
-           against a wait loop the port data does not know (200 frames of work). */
-        int64_t left = 200LL * LINES_PER_FRAME * M68K_CYC_PER_LINE;
-        while (left > 0) {
-            if (recomp_cpu_stopped()) return;
-            left -= recomp_run_free_step();
-            if (port_is_yield(recomp_current_pc() & 0xFFFFFF)) return;
-        }
-        armed = false;
-        port_log("untimed: no wait loop reached after 200 frames of work, PC=%06x (frame %llu) - timed until the next one\n",
-                 recomp_current_pc() & 0xFFFFFF, (unsigned long long)ng->frame);
-        return;
-    }
     for (int n = 0; n < UNTIMED_MAX; n++) {
         if (recomp_active()) {
             if (recomp_cpu_stopped()) return;
@@ -461,6 +501,11 @@ static unsigned player_bits(const NglInputMap *m, int p, const Uint8 *k, SDL_Gam
         if (ax < -16000) v |= 1u << NGI_LEFT;
         if (ax > 16000) v |= 1u << NGI_RIGHT;
     }
+    /* a joystick cannot point left and right (or up and down) at once, and games do not expect it: Metal Slug X
+       turns the mummified player round for ever, inside one frame. Two keys, or the D-pad against the stick,
+       can - that is the stick in the middle. */
+    if ((v & (1u << NGI_LEFT | 1u << NGI_RIGHT)) == (1u << NGI_LEFT | 1u << NGI_RIGHT)) v &= ~(1u << NGI_LEFT | 1u << NGI_RIGHT);
+    if ((v & (1u << NGI_UP | 1u << NGI_DOWN)) == (1u << NGI_UP | 1u << NGI_DOWN)) v &= ~(1u << NGI_UP | 1u << NGI_DOWN);
     if (v & 1u << NGI_AB) v |= IN_A | IN_B;
     if (v & 1u << NGI_CD) v |= IN_C | IN_D;
     if (v & 1u << NGI_BC) v |= IN_B | IN_C;
@@ -615,6 +660,10 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--port")) ngl_port = 1;
         else if (!strcmp(argv[i], "--port-check")) ngl_port = ngl_port_check = 1;
         else if (!strcmp(argv[i], "--port-probe")) ngl_port = ngl_port_probe = 1;
+        else if (!strcmp(argv[i], "--port-only") && i + 1 < argc) {
+            /* the lifted code alone: loaded in place of the translation */
+            recomp_lib = argv[++i]; ngl_port = 1; ngl_untimed = 2; ngl_port_only = 1; port_lift_set(recomp_lib);
+        }
         else if (!strcmp(argv[i], "--port-render")) ngl_port = ngl_port_render = 1;
         else if (!strcmp(argv[i], "--port-render-limit")) ngl_port = ngl_port_render = ngl_port_render_limit = 1;
         else if (!strcmp(argv[i], "--learn") && i + 1 < argc) learn_dir = argv[++i];
@@ -834,6 +883,7 @@ int main(int argc, char **argv)
         recomp_on_load("PROM", 0, ng->prom, ng->prom_size < 0x100000 ? ng->prom_size : 0x100000);
     if (cart) {
         if (ngl_port && !recomp_active()) { port_log("port: native routines need the translated game - off\n"); ngl_port = ngl_port_check = ngl_port_probe = 0; }
+        if (ngl_untimed == 2 && recomp_active()) recomp_work_hook = exact_work;
         port_init(ngl_game_name, recomp_hash(ng->prom, ng->prom_size < 0x100000 ? ng->prom_size : 0x100000));
     }
     hle_boot();

@@ -33,9 +33,17 @@ add_custom_command(
   COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/musashi
   COMMAND ${M68KMAKE} ${CMAKE_BINARY_DIR}/musashi ${MUSASHI}/m68k_in.c
   DEPENDS ${M68KMAKE_DEP} ${MUSASHI}/m68k_in.c)
+# Experimental (source port, docs/port/mslugx.md): a launcher without the 68000 interpreter. It only runs
+# lifted code (--port-only); src/m68k_none.c keeps the registers for the BIOS replacement and the save states.
+option(NGL_NO_INTERPRETER "build the launcher without the 68000 interpreter (lifted code only)" OFF)
+if(NGL_NO_INTERPRETER)
+  add_library(musashi STATIC ${CMAKE_SOURCE_DIR}/src/m68k_none.c ${CMAKE_BINARY_DIR}/musashi/m68kops.h)
+  target_compile_definitions(musashi PUBLIC NGL_NO_INTERPRETER=1)
+else()
 add_library(musashi STATIC
   ${MUSASHI}/m68kcpu.c ${MUSASHI}/m68kdasm.c ${MUSASHI}/softfloat/softfloat.c
   ${CMAKE_BINARY_DIR}/musashi/m68kops.c ${CMAKE_SOURCE_DIR}/src/musashi_glue_ngl.c)
+endif()
 target_include_directories(musashi PUBLIC ${MUSASHI} ${CMAKE_BINARY_DIR}/musashi ${CMAKE_SOURCE_DIR}/src)
 target_compile_definitions(musashi PUBLIC MUSASHI_CNF="m68kconf_ngl.h")
 target_compile_options(musashi PRIVATE -w)

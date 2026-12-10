@@ -4,14 +4,15 @@
 #include <stdlib.h>
 
 /* Loops in which the game waits for time to pass (every instruction of each loop):
- *   $39B0  main loop: stirs the random number at $700C(A5) until the vblank handler sets bit 7 of -$7F75(A5),
- *          then one logic tick from $3A42 (30 logic ticks per second). Now and then the loop does a little work
- *          at $39BA-$3A34 on the way.
+ *   $39B0  main loop: adds to the counter at $700C(A5) until the vblank handler sets bit 7 of -$7F75(A5),
+ *          then one logic tick from $3A42 (30 logic ticks per second). Every 65th pass (the counter's carry)
+ *          runs the cartridge's protection check at $39BA-$3A34 on the way.
  *   $1B4C, $1B8C  sound commands with handshake: poll the Z80's reply at $320000 with a time limit
  *   $10091C routine the game copies into work RAM: sets $7E8C(A5) and waits until the vblank handler clears it
  *   $11D08 the tile pass waits until the Y pass has taken over the previous frame ($1946 = $1947 of A5); it
  *          never had to in the test run */
 static const uint32_t yield[] = {
+    0x2622,                                   /* bra to itself: the start-up is done, the interrupts take over */
     0x39B0, 0x39B6, 0x3A38, 0x3A3E,
     0x11D08, 0x11D0C,
     0x1B4C, 0x1B52, 0x1B58, 0x1B5A, 0x1B5C, 0x1B60,

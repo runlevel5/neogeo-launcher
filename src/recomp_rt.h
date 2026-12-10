@@ -14,6 +14,7 @@ typedef struct {
     const size_t *count;            /* number of entries (pointer, since only known at link time) */
 } ngl_module_t;
 
+const ngl_module_t *recomp_module_list(int *n);
 void     recomp_init(void);
 void     recomp_bank_changed(void);   /* cartridge: new bank base (report/activate) */
 bool     recomp_load_library(const char *path);
