@@ -233,8 +233,13 @@ their colours in buffers of 32 bytes at `-$706(A5)`); a slot with bit 7 of `$0F`
 (`$200000` + number * 32), through a fade (`$5978`, `$59FE`) or a blend of two palettes (`$5EA0`, `$62AE`).
 Nearly all of its 7 % is the loop over the 256 slots.
 
-`$011CFE` drives the tile pass once per tick: it sorts the draw list (`$0113EA`, 6 %) and calls the table for
-every piece. `$011E60` does the same for the Y pass in the vertical blank.
+Native as `pal_manage` (the fade step and the loop over the slots; the four loaders are called in the original
+code).
+
+`$011CFE` drives the tile pass once per tick: it sorts the draw list (`$0113EA`, 6 %, native as `draw_sort`: two
+counting passes over bytes 3 and 2 of the 4-byte entries) and calls the table for every piece. With these
+two the native routines are about 56 % of the work in the whole run by the profile's shares (not measured
+again). `$011E60` does the same for the Y pass in the vertical blank.
 
 ### Host renderer (`--port-render`)
 
@@ -272,8 +277,9 @@ ground class), `$401C`-`$4022` limits, `$69CC` vertical offset.
 
 ## Open points
 
-- Next candidates by work: `$00698C` (palette manager, 7 %) and `$0113EA` (draw list sort, 6 %); the other
-  animation commands; the rest of the background (`$0C748E`, `$0C6BDE`).
+- Next candidates by work: `$0038EC` (6 %, not read yet), the palette loaders `$59FE`/`$5978`/`$5EA0`/`$62AE`
+  that `pal_manage` still calls in the original code; the other animation commands; the rest of the
+  background (`$0C748E`, `$0C6BDE`).
 - The main wait loop stirs the random number, so untimed mode draws other random numbers than the hardware.
 - The test run only covers the start of mission 1 and the attract demos. Four save states of mission 2 (the
   pyramid and its boss, arcade mode) passed all checks as well: `tools/port_test.py --state slot.state --mvs`.

@@ -1120,6 +1120,115 @@ static void y_pass_dn_v(void) { y_pass(true,  false, true, false); }
 static void y_pass_dn_v_s(void) { PORT_UNTESTED("mslugx scaled y_pass_dn_v"); y_pass(true,  false, true, true); }
 static void y_pass_dn_hv(void) { y_pass(true,  true,  true, false); }
 static void y_pass_dn_hv_s(void) { PORT_UNTESTED("mslugx scaled y_pass_dn_hv"); y_pass(true,  true,  true, true); }
+/* $113EA: sorts the draw list, entries of 4 bytes from A1 up to A2 (at least one), by their bytes 3 and 2:
+ * two counting passes with the 256 counters at $3964(A5) and the buffer at $3B64(A5). The second pass writes
+ * only the first word of each entry back, so the key bytes of the list stay in their old order. */
+static void draw_sort(void)
+{
+    uint32_t cnt = A[5] + 0x3964, tmp = A[5] + 0x3B64, a1 = A[1], p;
+    uint16_t d0, d3 = 0, w = 0;
+    unsigned k = 0;
+    for (int i = 0; i < 256; i++) ng_w16(cnt + 2 * i, 0);
+    p = a1;
+    do { k = ng_r8(p + 3); p += 4; ng_w16(cnt + 2 * k, ng_r16(cnt + 2 * k) + 4); } while (p < A[2]);
+    d0 = ng_r16(cnt);
+    for (int i = 1; i < 256; i++) { d0 += ng_r16(cnt + 2 * i); ng_w16(cnt + 2 * i, d0); }
+    p = A[2];
+    do {
+        p -= 4;
+        uint32_t v = ng_r32(p);
+        k = v & 0xFF;
+        d3 = ng_r16(cnt + 2 * k) - 4; ng_w16(cnt + 2 * k, d3);
+        ng_w32(tmp + (uint32_t)(int32_t)S16(d3), v);
+    } while (a1 < p);
+    A[2] = p + (uint32_t)(int32_t)S16(d0);
+    for (int i = 0; i < 256; i++) ng_w16(cnt + 2 * i, 0);
+    p = a1 + 2;
+    do { k = ng_r8(p); ng_w16(cnt + 2 * k, ng_r16(cnt + 2 * k) + 4); p += 4; } while (p < A[2]);
+    d0 = ng_r16(cnt);
+    for (int i = 1; i < 256; i++) { d0 += ng_r16(cnt + 2 * i); ng_w16(cnt + 2 * i, d0); }
+    p = tmp + (uint32_t)(int32_t)S16(d0);
+    do {
+        p -= 4;
+        k = ng_r8(p + 2); w = ng_r16(p);
+        d3 = ng_r16(cnt + 2 * k) - 4; ng_w16(cnt + 2 * k, d3);
+        ng_w16(a1 + (uint32_t)(int32_t)S16(d3), w);
+        d0 -= 4;
+    } while (d0);
+    D[0] = 0; D[1] = 2 * k; D[2] = w; D[3] = d3; D[4] = D[5] = D[6] = D[7] = 0;
+    A[3] = cnt; A[4] = p;
+    rts();
+}
+/* $698C: palette manager, once per tick. 256 palette slots of 16 bytes at -$1716(A5) ($0A/$0C palette
+ * numbers, $0E blend factor, $0F flags: bit 7 = load, bit 1 = not faded), their colours in 32 bytes each from
+ * -$706(A5), first word $8000 = to be copied to the palette RAM. A running fade ($192C(A5) steps left, its
+ * levels in $191A/$191C/$191E) moves one step and marks every faded slot for loading. Then every marked slot
+ * is loaded from the bank ROM ($200000 + number * 32): plain ($5978), faded ($59FE), or as a blend of two
+ * palettes ($5EA0, faded $62AE); those four are still the original code. */
+static void pal_manage(void)
+{
+    uint32_t v = A[5];
+    SETB(D[7], ng_r8(v + 0x192C));
+    if (B(D[7])) {                                    /* fade step */
+        SETB(D[0], ng_r8(v + 0x191A)); SETB(D[1], ng_r8(v + 0x191C)); SETB(D[2], ng_r8(v + 0x191E));
+        SETB(D[7], B(D[7]) - 1);
+        ng_w8(v + 0x192C, B(D[7]));
+        if (!B(D[7])) {
+            ng_w16(v + 0x191A, ng_r16(v + 0x1920));
+            ng_w16(v + 0x191C, ng_r16(v + 0x1922));
+            ng_w16(v + 0x191E, ng_r16(v + 0x1924));
+        } else {
+            SETW(D[7], ng_r16(v + 0x1926)); ng_w16(v + 0x191A, ng_r16(v + 0x191A) + W(D[7]));
+            SETW(D[7], ng_r16(v + 0x1928)); ng_w16(v + 0x191C, ng_r16(v + 0x191C) + W(D[7]));
+            SETW(D[7], ng_r16(v + 0x192A)); ng_w16(v + 0x191E, ng_r16(v + 0x191E) + W(D[7]));
+        }
+        SETB(D[0], B(D[0]) - ng_r8(v + 0x191A));
+        SETB(D[1], B(D[1]) - ng_r8(v + 0x191C));
+        SETB(D[2], B(D[2]) - ng_r8(v + 0x191E));
+        SETB(D[0], B(D[0]) | B(D[1]) | B(D[2]));
+        if (B(D[0])) {                                /* a level changed: load all faded slots again */
+            A[2] = v - 0x1716;
+            for (int i = 0; i < 256; i++, A[2] += 0x10) {
+                ng_w8(0x300001, B(D[0]));
+                uint8_t f = ng_r8(A[2] + 0xF);
+                if (!(f & 2)) ng_w8(A[2] + 0xF, f | 0x80);
+            }
+        }
+    }
+    if (ng_r8(v + 0x1945) & 0x80) { rts(); return; }  /* the vertical blank has not copied the last ones yet */
+    ng_w8(v + 0x192D, ng_r8(0));
+    ng_push32(A[6]);
+    A[2] = v - 0x1716; A[3] = 0x224000; A[4] = v - 0x706; A[6] = 0x200000;
+    SETB(D[0], ng_r8(v + 0x191A) | ng_r8(v + 0x191C) | ng_r8(v + 0x191E));
+    bool fade = B(D[0]) != 0;
+    do {
+        uint8_t f = ng_r8(A[2] + 0xF);
+        ng_w8(A[2] + 0xF, f & 0x7F);
+        if (f & 0x80) {
+            D[7] = ng_r16(A[2] + 0xA); D[6] = ng_r16(A[2] + 0xC);
+            bool plain = !fade || (ng_r8(A[2] + 0xF) & 2);
+            if (D[6] == D[7]) {
+                D[7] <<= 5; A[0] = A[6] + D[7];
+                if (!fade) port_call(0x5978, 0x844C);
+                else if (plain) port_call(0x5978, 0x84BA);
+                else port_call(0x59FE, 0x84C2);
+            } else {
+                D[6] <<= 5; D[7] <<= 5;
+                A[0] = A[6] + D[7]; A[1] = A[6] + D[6];
+                D[0] = ng_r8(A[2] + 0xE);
+                if (!fade) port_call(0x5EA0, 0x8466);
+                else if (plain) port_call(0x5EA0, 0x84E6);
+                else port_call(0x62AE, 0x84EE);
+            }
+            ng_w16(A[4], 0x8000);
+            ng_w8(v + 0x192D, 0xFF);
+        }
+        A[4] += 0x20; A[2] += 0x10;
+    } while (A[4] != 0x1098FA);
+    ng_w8(v + 0x1945, ng_r8(v + 0x192D));
+    A[6] = ng_pop32();
+    rts();
+}
 /* ---- background ----
  * A layer (A0) is a plane of 32 sprites, 32 tiles tall, that wraps around: $2C first sprite - 1 (negative: no
  * sprites), $36/$38 the map column/row of the plane's window, $42 a word per column (upper byte: row shift),
@@ -1442,6 +1551,8 @@ static const PortRoutine routines[] = {
     { 0x00A0FA, y_pass_dn_h_s, "y_pass_dn_h scaled (table)", TILE_PASS_IGN },
     { 0x00A0FE, y_pass_dn_v_s, "y_pass_dn_v scaled (table)", TILE_PASS_IGN },
     { 0x00A102, y_pass_dn_hv_s, "y_pass_dn_hv scaled (table)", TILE_PASS_IGN },
+    { 0x0113EA, draw_sort,      "draw_sort",      PORT_IGN_FLAGS },
+    { 0x00698C, pal_manage,     "pal_manage",     PORT_IGN_FLAGS },
     /* background */
     { 0x0C714E, bg_load,        "bg_load",        PORT_IGN_FLAGS },
     { 0x0C70FC, bg_load_window, "bg_load_window", PORT_IGN_FLAGS },
