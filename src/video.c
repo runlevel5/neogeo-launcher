@@ -231,7 +231,10 @@ static inline int fix_pixel(const uint8_t *tile, int x, int y)
  * vram_at() undoes the ones that come later. All three steps run at the end of a line, so a write in line L
  * reaches the parse of line L+2 or L+3 and the render of line L+1 or L+2, depending on its pixel. */
 static uint16_t sprbuf[2][512];          /* palette index | $8000, 0 = empty; 512 wide because of overflow */
-static uint16_t act_list[4][97];         /* active sprites per line (by vpos & 3), 0-terminated */
+static uint16_t act_list[4][MAX_SPRITES + 1];   /* active sprites per line (by vpos & 3), 0-terminated */
+/* the chip shows 96 sprites per line; the wide picture (--port-wide) shows the backgrounds over their whole
+   width, which alone can be 32 sprites per layer, so there the limit is lifted */
+static inline int per_line(void) { return ngl_wide ? MAX_SPRITES : MAX_PER_LINE; }
 
 #define WLOG_MAX 1024
 static struct { uint16_t addr, old; int px; } wlog[WLOG_MAX];
@@ -381,7 +384,7 @@ static void parse_line(int vpos)
 {
     uint16_t *list = act_list[vpos & 3];
     int nact = 0, y = 0, rows = 0, t5 = 5;          /* t5: time in 1/5 pixel */
-    for (int n = 1; n < MAX_SPRITES && nact < MAX_PER_LINE; n++) {
+    for (int n = 1, lim = per_line(); n < MAX_SPRITES && nact < lim; n++) {
         if (video_host_line && video_host_spr[n]) continue;   /* drawn by the host */
         uint16_t scb3 = vram_at((uint16_t)(0x8200 + n), t5 / 5);
         if (!(scb3 & 0x40)) { y = 0x200 - (scb3 >> 7); rows = scb3 & 0x3F; }
@@ -416,7 +419,7 @@ static void render_sprites(int vpos)
         bool anim_off = ng->lspc_mode & 0x08;
         (void)vram;
 
-        for (int k = 0; k < MAX_PER_LINE && list[k]; k++) {
+        for (int k = 0, lim = per_line(); k < lim && list[k]; k++) {
             int n = list[k], ta = 4 * k, tt = 4 * k + 6;
             uint16_t scb2 = vram_at((uint16_t)(0x8000 + n), ta), scb3 = vram_at((uint16_t)(0x8200 + n), ta),
                      scb4 = vram_at((uint16_t)(0x8400 + n), ta);
@@ -496,12 +499,19 @@ void video_render_line(int vpos, uint32_t *fb)
     const uint16_t *pal = ng->pal[ng->pal_bank];
     uint32_t back = color_lut[pal[0xFFF]];
     for (int x = 0; x < SCREEN_W; x++) fb[x] = back;
+    /* the wide picture (--port-wide): 448 pixels of the sprite line, which is 512 pixels around (pixel -64 is
+       at 448), from ngl_wide_shift - 64 on; the text layer over its middle, wherever the view is. The text
+       layer's outermost columns, which games fill with black tiles to hide the picture's edges, are left out. */
+    uint32_t *wl = ngl_wide ? &ngl_widebuf[(vpos - FIRST_VIS_LINE) * WIDE_W] : NULL;
+    static int wshift;
+    if (vpos == FIRST_VIS_LINE) wshift = ngl_wide_shift;     /* one view per picture */
+    if (wl) for (int x = 0; x < WIDE_W; x++) wl[x] = back;
     if (!ng->video_enable) return;
 
     /* palette indexes first; colours at the end, at each pixel's time if the palette changed in this line */
-    static uint16_t pix[SCREEN_W];
+    static uint16_t pix[512];
     const uint16_t *line = sprbuf[vpos & 1];
-    for (int i = 0; i < SCREEN_W; i++) pix[i] = line[i] ? (line[i] & 0xFFF) : 0xFFF;
+    for (int i = 0; i < 512; i++) pix[i] = line[i] ? (line[i] & 0xFFF) : 0xFFF;
     if (video_host_line && !ng->spr_disable) video_host_line(vpos, pix, sprown[vpos & 1], act_count[vpos & 3]);
     {   /* diagnostics: NGL_WIDESHOT=file.ppm@frame saves the sprites of that frame over the whole width the chip
            computes, 512 pixels: the picture (0-319), what lies to its right (320 up) and, wrapping around, to
@@ -527,6 +537,11 @@ void video_render_line(int vpos, uint32_t *fb)
         }
     }
 
+    static uint16_t fixl[SCREEN_W];                           /* the text layer alone, $FFFF = nothing */
+    if (wl) {
+        for (int x = 0; x < WIDE_W; x++) wl[x] = color_lut[pal[pix[(x - WIDE_X0 + wshift) & 0x1FF]]];
+        memset(fixl, 0xFF, sizeof fixl);
+    }
     if (!ng->fix_disable) {
         int row = (vpos >> 3) & 31, py = vpos & 7;
         /* cartridge with S data > 128 KiB: row/column banks (MAME neogeo_spr.cpp, BSD-3) */
@@ -560,7 +575,7 @@ void video_render_line(int vpos, uint32_t *fb)
             uint16_t pb = (uint16_t)((e >> 12) << 4);
             for (int k = (half & 1) * 4; k < (half & 1) * 4 + 4; k++) {
                 int c = fix_pixel(td, k, py);
-                if (c) pix[col * 8 + k] = (uint16_t)(pb | c);
+                if (c) { pix[col * 8 + k] = (uint16_t)(pb | c); if (wl) fixl[col * 8 + k] = (uint16_t)(pb | c); }
             }
         }
     }
@@ -569,6 +584,10 @@ void video_render_line(int vpos, uint32_t *fb)
     if (nplog) for (int x = 0; x < SCREEN_W; x++) fb[x] = color_lut[pal_at(ng->pal_bank, pix[x], 14 + x)];
     else for (int x = 0; x < SCREEN_W; x++) fb[x] = color_lut[pal[pix[x]]];
 
-    if (ng->shadow)
+    if (wl && !ng->fix_disable)
+        for (int x = 8; x < SCREEN_W - 8; x++) if (fixl[x] != 0xFFFF) wl[WIDE_X0 + x] = color_lut[pal[fixl[x]]];
+    if (ng->shadow) {
         for (int x = 0; x < SCREEN_W; x++) fb[x] = (fb[x] >> 1 & 0x7F7F7F) | 0xFF000000u;
+        if (wl) for (int x = 0; x < WIDE_W; x++) wl[x] = (wl[x] >> 1 & 0x7F7F7F) | 0xFF000000u;
+    }
 }

@@ -139,21 +139,11 @@ void port_log(const char *fmt, ...)
 }
 
 static uint32_t framebuf[SCREEN_W * SCREEN_H];
-int ngl_wide;
+int ngl_wide, ngl_wide_shift;
 uint32_t ngl_widebuf[WIDE_W * SCREEN_H];
 /* the picture that is shown and saved: the chip's, or with --port-wide the wide one */
 static const uint32_t *out_buf(void) { return ngl_wide ? ngl_widebuf : framebuf; }
 static int out_w(void) { return ngl_wide ? WIDE_W : SCREEN_W; }
-/* the chip's picture into the middle of the wide one; the margins are black until the port draws there */
-static void wide_compose(void)
-{
-    for (int y = 0; y < SCREEN_H; y++) {
-        uint32_t *row = &ngl_widebuf[y * WIDE_W];
-        for (int x = 0; x < WIDE_X0; x++) row[x] = row[WIDE_X0 + SCREEN_W + x] = 0xFF000000u;
-        memcpy(row + WIDE_X0, &framebuf[y * SCREEN_W], SCREEN_W * sizeof *row);
-    }
-}
-
 /* ---------- automation (tests) ------------------------------------------ */
 typedef struct { uint64_t frame; char path[256]; } Shot;
 typedef struct { uint64_t frame; uint8_t p1, st, coin; } Press;
@@ -480,7 +470,6 @@ static void run_frame(void)
         video_line_end(line, framebuf);
     }
     video_end_frame();
-    if (ngl_wide) wide_compose();
     hle_frame();
     sound_end_frame();
     ng->frame++;

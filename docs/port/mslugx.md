@@ -134,6 +134,48 @@ What a wider screen would still need:
   origin moved (`$FFC0` in `$0C748E`/`$0C741A`) or stays within 64 pixels per side: 448 pixels.
 - a wider picture in the launcher (frame buffer, presentation), and the text layer (HUD), which is 320 wide.
 
+### Wide view (`--port-wide`)
+
+A picture of 448 x 224 pixels: the 320 of the original and 64 more on each side, the widest symmetric view
+that needs no change to what the game loads. Stages:
+
+1. The wide picture in the launcher (frame buffer, screenshots, presentation with the pixels' shape kept).
+2. The backgrounds in the margins. The video chip's sprite line is 512 pixels around, so what lies left and
+   right of the picture is already computed and only has to be shown: the wide picture takes pixels -64 to -1
+   and 320 to 383 of the line. With the option `bg_place` gives all 32 columns their height (as `NGL_BG_WIDE`),
+   the chip's limit of 96 sprites per line is lifted, and the text layer's outermost columns are left out of
+   the wide picture - the game fills them with black tiles to hide the edges, so the original shows only 304
+   pixels of the planes. The host renderer draws its columns into the margins as well.
+3. Objects in the margins. Nothing decides per object whether it is shown: the routine at `$3F64(A5)` that
+   `piece_queue` asks is a plain `rts` unless a scene sets another (`$A02E`/`$A038`; no direct caller found).
+   The cut is per column, in the tile pass and the Y pass: a column is written for -8 <= X < 312. With the
+   option both passes take -72 <= X < 376.
+4. The world's left edge. The camera starts a level with the picture's left edge at the world's pixel 0, so
+   the left margin would show nothing (the backdrop colour). The first layer (`$10C72E`: full parallax, map at
+   the origin) has the world's pixel 0 at screen X = `$84`; while that lies inside the left margin the view
+   stays at the world's edge (`ngl_wide_shift`, 0 to 64: the view shows the chip's X from shift - 64 on) and
+   the original picture moves left inside it. The planes are loaded up to X = 448, which is just enough for
+   that. The text layer is drawn over the middle of the view, wherever the view is. Not done: the world's
+   right edge, which would need the planes loaded further left (the window's origin moved), and layers with
+   another parallax or a narrower map, whose own edges can still show.
+5. The game logic that assumes the 320-pixel view (where enemies appear and are removed, the scroll limits),
+   and the placement of the text layer (HUD): not yet.
+
+Checked:
+- Stage 2 alone, standard run (4,000 frames, lifted code alone): RAM in every frame and the chip's own
+  320-pixel picture are the same with and without the option; only the video RAM differs.
+- With stage 3 the objects' columns take more sprites, so the sprite allocators differ. RAM compared at one
+  frame each of three save states (600 to 900 frames after the state): 5 to 7 bytes
+  differ, the allocators' words at `$3959(A5)` and stack residue at `$10F2BA`; everything else is the same.
+- Looked at in screenshots of mission 1's start and of six save states from mission 2 to the final boss: the
+  scenery continues into both margins, objects are drawn there (soldiers left of the old edge, the final
+  boss's ship over the whole width).
+
+Seen there, open:
+- a layer that is a single screen-sized backdrop (the sky before the final boss) has nothing to load beyond
+  its width and leaves part of the right margin black;
+- objects still appear and are removed by the game's logic at the old edges (stage 5).
+
 ## Native routines so far
 
 Every call of every native routine matched the original in the test run (`--port-check`). A routine called from

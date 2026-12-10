@@ -81,7 +81,7 @@ static void pr_line(int vpos, uint16_t *pix, uint16_t *own, int nchip)
         uint16_t pbase = (uint16_t)((c->attr >> 8) << 4);
         for (int k = 0; k < 16; k++) {
             int px = (c->x + k) & 0x1FF;
-            if (px >= SCREEN_W) continue;
+            if (px >= SCREEN_W && !ngl_wide) continue;
             if (own[px] > c->spr) continue;                   /* a sprite of the chip with a higher number is in front */
             int v = video_sprite_pixel(td, (c->attr & 1) ? 15 - k : k, row);
             if (v) { pix[px] = (uint16_t)(pbase | v); own[px] = c->spr; }

@@ -1045,6 +1045,10 @@ static void strip_x_scaled(void)
 /* the step from one scaled column to the next: the width of a column in D4 (upper byte + 1 pixels) */
 static inline uint32_t scaled_step(void) { return (uint32_t)(uint16_t)((W(D[4]) + 0x100) & 0xFF00) >> 1; }
 
+/* a column is off screen: v = 64 * (X + 8), so the original shows -8 <= X < 312. The wide view (--port-wide)
+   shows 64 pixels more on each side, moved right by ngl_wide_shift. */
+static inline bool column_off(uint16_t v) { return ngl_wide ? (uint16_t)(v + 0x1000 - 64 * ngl_wide_shift) >= 0x7000 : v >= 0x5000; }
+
 static void tile_pass(bool down, bool flip_h, bool flip_v, bool scaled)
 {
     shape_select("tile_pass");
@@ -1081,7 +1085,7 @@ static void tile_pass(bool down, bool flip_h, bool flip_v, bool scaled)
                 if (flip_h) { if (scaled) { D[2] = scaled_step(); D[5] -= D[2]; } else D[5] -= D[4]; }
                 D[2] = (uint32_t)(S32(D[5]) >> 1);
                 SETW(D[2], W(D[2]) + 0x200);
-                if (W(D[2]) >= 0x5000) draw = false;  /* off screen */
+                if (column_off(W(D[2]))) draw = false; /* off screen */
             }
             if (draw) {
                 if (down) SETW(D[6], W(D[6]) - 1);
@@ -1179,7 +1183,7 @@ static void y_pass(bool down, bool flip_h, bool flip_v, bool scaled)
                 if (flip_h) { if (scaled) { D[2] = scaled_step(); D[5] -= D[2]; } else D[5] -= D[4]; }
                 D[2] = (uint32_t)(S32(D[5]) >> 1);
                 SETW(D[2], W(D[2]) + 0x200);
-                if (W(D[2]) >= 0x5000) shown = false; /* off screen */
+                if (column_off(W(D[2]))) shown = false; /* off screen */
             }
             if (shown) {
                 if (down) SETW(D[6], W(D[6]) - 1);
@@ -1630,9 +1634,16 @@ static void bg_place(void)
     /* experiment NGL_BG_WIDE=1: all 32 columns get their height, so the plane shows over its whole width (the
        picture then differs from the original's video RAM; not for --port-check) */
     static int bg_wide = -1;
-    if (bg_wide < 0) bg_wide = getenv("NGL_BG_WIDE") != NULL;
+    if (bg_wide < 0) bg_wide = getenv("NGL_BG_WIDE") != NULL || ngl_wide;
     uint32_t a0 = A[0];
     if (!(ng_r8(a0 + 0x82) & 1)) { rts(); return; }
+    /* wide view: the first layer (full parallax, map at the world's origin) tells where the world begins - its
+       pixel 0 is at screen X = $84. Left of it there is nothing to show, so while it lies inside the left
+       margin the view stays at the world's edge and the original picture moves left in it instead. */
+    if (ngl_wide && a0 == 0x10C72E && ng_r16(a0 + 0x26) == 0x100 && ng_r16(a0 + 0x32) == 0) {
+        int s = (int16_t)ng_r16(a0 + 0x84) + WIDE_X0;
+        ngl_wide_shift = s < 0 ? 0 : s > WIDE_X0 ? WIDE_X0 : s;
+    }
     uint8_t f = ng_r8(a0 + 0x82);
     ng_w8(a0 + 0x82, f & 0x7F);
     if (!(f & 0x80)) { rts(); return; }
