@@ -270,7 +270,6 @@ static void reprobe_v(uint32_t ret)
     SWAP(D[0]); SWAP(D[1]);
     port_call(0x12938, ret);
     if (W(D[7]) == 0x38) {
-        PORT_PROBED("mslugx reprobe_v: class $38");
         SET8(0x4014, 1); SETW(D[7], 0);
     } else
         SET8(0x4014, 0);
@@ -837,7 +836,7 @@ static void anim_piece(void) { anim_piece_body(); rts(); }
 static void anim_run(void)
 {
     D[7] = ng_logic32(ng_r32(A[0]));
-    if (!D[7]) { PORT_PROBED("mslugx anim_run: no script"); CPU.c = 1; rts(); return; }
+    if (!D[7]) {  CPU.c = 1; rts(); return; }
     A[1] = D[7];
     ng_w8(A[5] - 0x1C20, 0);
     if ((int8_t)ng_r8(A[6] + 0x17) > 0) ng_w8(A[6] + 0x17, (uint8_t)(ng_r8(A[6] + 0x17) - 1));
@@ -1999,7 +1998,7 @@ static bool text_next_body(uint32_t ret)
             SETW(D[1], W(D[1]) | W(D[7]));
             break;
         case 0x6C:
-            PORT_PROBED("mslugx text: position command");
+            
             D[3] = ng_r8(A[0]); A[0]++;
             SETW(D[3], W(D[3]) << 5);
             SETB(D[3], B(D[3]) + ng_r8(A[0])); A[0]++;

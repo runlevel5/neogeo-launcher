@@ -526,7 +526,13 @@ Limits:
   1 and 2 and reaches the tower of mission 3 after 60,000 frames (where it stays: the tower has to be climbed),
   and a run from the save state at the last boss beats it, shows the ending and the credits (about 24,000
   frames in) and starts over. Both ran with the lifted code alone, 0 instructions interpreted. They are the
-  way to cover mission 1 and the ending in the test without more save states.
+  way to cover mission 1 and the ending in the test without more save states:
+  `NGL_AUTOPLAY2=1 tools/port_test.py set.zip game.so --mvs --frames 60000` from power-on, and the same with
+  `--state` of the last boss. Both pass all fifteen results (7.2 and 8.0 million native routine calls checked
+  without a mismatch; the host renderer's picture differs from the chip's in 43 and 40 of 60,000 frames).
+  Three paths that only constructed inputs had reached came up in these real runs and were checked there: a
+  ground class `$38` in the vertical step, a state without an animation script (ending), and the position
+  command in a text (credits). Their markers are gone: 24 `PORT_PROBED` and the 4 dead `PORT_UNTESTED` remain.
 - Constructed inputs (`--port-probe`, check 6 of `tools/port_test.py`) for the paths no run reaches. The game
   runs the original code; at every call of a routine that has a native version, the game's `probe` function
   (end of `port_mslugx.c`) turns the state of the call into an input that takes such a path - a register or a
