@@ -139,6 +139,20 @@ void port_log(const char *fmt, ...)
 }
 
 static uint32_t framebuf[SCREEN_W * SCREEN_H];
+int ngl_wide;
+uint32_t ngl_widebuf[WIDE_W * SCREEN_H];
+/* the picture that is shown and saved: the chip's, or with --port-wide the wide one */
+static const uint32_t *out_buf(void) { return ngl_wide ? ngl_widebuf : framebuf; }
+static int out_w(void) { return ngl_wide ? WIDE_W : SCREEN_W; }
+/* the chip's picture into the middle of the wide one; the margins are black until the port draws there */
+static void wide_compose(void)
+{
+    for (int y = 0; y < SCREEN_H; y++) {
+        uint32_t *row = &ngl_widebuf[y * WIDE_W];
+        for (int x = 0; x < WIDE_X0; x++) row[x] = row[WIDE_X0 + SCREEN_W + x] = 0xFF000000u;
+        memcpy(row + WIDE_X0, &framebuf[y * SCREEN_W], SCREEN_W * sizeof *row);
+    }
+}
 
 /* ---------- automation (tests) ------------------------------------------ */
 typedef struct { uint64_t frame; char path[256]; } Shot;
@@ -152,9 +166,10 @@ static void save_ppm(const char *path)
 {
     FILE *f = fopen(path, "wb");
     if (!f) return;
-    fprintf(f, "P6\n%d %d\n255\n", SCREEN_W, SCREEN_H);
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
-        uint8_t px[3] = { (uint8_t)(framebuf[i] >> 16), (uint8_t)(framebuf[i] >> 8), (uint8_t)framebuf[i] };
+    const uint32_t *fb = out_buf();
+    fprintf(f, "P6\n%d %d\n255\n", out_w(), SCREEN_H);
+    for (int i = 0; i < out_w() * SCREEN_H; i++) {
+        uint8_t px[3] = { (uint8_t)(fb[i] >> 16), (uint8_t)(fb[i] >> 8), (uint8_t)fb[i] };
         fwrite(px, 1, 3, f);
     }
     fclose(f);
@@ -465,6 +480,7 @@ static void run_frame(void)
         video_line_end(line, framebuf);
     }
     video_end_frame();
+    if (ngl_wide) wide_compose();
     hle_frame();
     sound_end_frame();
     ng->frame++;
@@ -660,6 +676,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--port")) ngl_port = 1;
         else if (!strcmp(argv[i], "--port-check")) ngl_port = ngl_port_check = 1;
         else if (!strcmp(argv[i], "--port-probe")) ngl_port = ngl_port_probe = 1;
+        else if (!strcmp(argv[i], "--port-wide")) ngl_wide = 1;   /* experimental: a 448 pixel wide picture */
         else if (!strcmp(argv[i], "--port-only") && i + 1 < argc) {
             /* the lifted code alone: loaded in place of the translation */
             recomp_lib = argv[++i]; ngl_port = 1; ngl_untimed = 2; ngl_port_only = 1; port_lift_set(recomp_lib);
@@ -1176,7 +1193,7 @@ int main(int argc, char **argv)
             }
         }
 
-        int act = present_frame(framebuf, SCREEN_W, SCREEN_H);
+        int act = present_frame(out_buf(), out_w(), SCREEN_H);
         if (act == 3 || act == 4) state_action = act;
         if (state_action) {
             const char *path = state_slot_path(present_state_slot());

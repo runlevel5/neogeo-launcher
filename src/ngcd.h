@@ -44,6 +44,12 @@ void ngl_set_cpu_speed(int percent);   /* 100 = original; takes effect at the ne
 #define Z80_CYC_PER_LINE  256
 #define SCREEN_W          320
 #define SCREEN_H          224
+/* Wider view (experimental, source port: --port-wide): the picture the launcher shows is WIDE_W pixels wide,
+   with the video chip's 320 in the middle (from WIDE_X0 on). What lies in the margins comes from the port. */
+#define WIDE_W            448
+#define WIDE_X0           ((WIDE_W - SCREEN_W) / 2)
+extern int ngl_wide;
+extern uint32_t ngl_widebuf[WIDE_W * SCREEN_H];
 #define FIRST_VIS_LINE    16           /* first visible raster line */
 #define VBLANK_LINE       (FIRST_VIS_LINE + SCREEN_H)
 

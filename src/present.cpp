@@ -359,7 +359,8 @@ void ensure_tex(GLuint &tex, GLuint &fbo, int &cw, int &ch, int w, int h, bool l
 /* target rectangle in the window (pixels, origin top left) */
 void target_rect(int dw, int dh, int w, int h, int &x, int &y, int &rw, int &rh)
 {
-    double ar = cfg.aspect == ngl::ASPECT_4_3 ? 4.0 / 3.0 : (double)w / h;
+    /* 4:3 is the shape of the 320 pixel wide picture; a wider one (the port's wide view) keeps the pixels' shape */
+    double ar = cfg.aspect == ngl::ASPECT_4_3 ? 4.0 / 3.0 * w / 320.0 : (double)w / h;
     if (cfg.aspect == ngl::ASPECT_STRETCH) { x = 0; y = 0; rw = dw; rh = dh; return; }
     if (cfg.scale_mode == ngl::SCALE_INTEGER && dh >= h) {
         int k = dh / h;
