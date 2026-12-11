@@ -48,6 +48,8 @@ void ngl_set_cpu_speed(int percent);   /* 100 = original; takes effect at the ne
    with the video chip's 320 in the middle (from WIDE_X0 on). What lies in the margins comes from the port. */
 #define WIDE_W            448
 #define WIDE_X0           ((WIDE_W - SCREEN_W) / 2)
+extern uint32_t video_wide_hud_rows; extern int video_wide_hud_l, video_wide_hud_r, video_wide_hud_key_row;
+extern uint16_t video_wide_hud_key_mask, video_wide_hud_key; bool video_wide_hud_on(void);
 extern int ngl_wide, ngl_wide_shift;   /* shift: the wide view shows the chip's X from shift - 64 on (0 to 64) */
 extern uint32_t ngl_widebuf[WIDE_W * SCREEN_H];
 #define FIRST_VIS_LINE    16           /* first visible raster line */

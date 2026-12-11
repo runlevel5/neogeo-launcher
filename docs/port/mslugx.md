@@ -158,8 +158,23 @@ that needs no change to what the game loads. Stages:
    that. The text layer is drawn over the middle of the view, wherever the view is. Not done: the world's
    right edge, which would need the planes loaded further left (the window's origin moved), and layers with
    another parallax or a narrower map, whose own edges can still show.
-5. The game logic that assumes the 320-pixel view (where enemies appear and are removed, the scroll limits),
-   and the placement of the text layer (HUD): not yet.
+5. The HUD at the edges. The rows 3-5 (score, arms and bombs | time | second player) and 28-29 (prisoners,
+   credits) of the text layer are spread: what is left of column 18 goes to the left edge of the view, what
+   is right of column 21 to the right edge, the time stays in the middle. A row is only spread while its
+   columns 22-25 are empty, so a line of text that runs through stays whole. And only while the time is
+   shown (the cell at column 18 of row 3 holds one of its digits: tiles `$800`-`$81F`, `$900`-`$91F`, palette
+   5): every other screen that uses these rows - the "data load" box over the title, the soldier select - is
+   left as the original has it. Seen in screenshots: in the game,
+   the continue count, the soldier select (its credits go to the edges, the screen itself stays 320 wide),
+   title and warning screen unchanged.
+   Objects placed on the screen instead of in the world - the letters of "mission start", the continue count
+   - have no parent (`$38(A6)` = 0; the world's objects have the camera object `$10E968`). `piece_queue` moves
+   their pieces by the view's shift, so they stay in the middle of the view while it is held at the world's
+   edge. Seen in mission 1's start.
+   Those in the HUD's rows at the top (screen Y below 48: the soldiers to choose from when joining in) go to
+   the edges with the HUD instead. Not seen in a test run yet.
+6. The game logic that assumes the 320-pixel view: the players cannot walk into the margins, enemies appear
+   and are removed at the old edges, the scroll limits. Not yet.
 
 Checked:
 - Stage 2 alone, standard run (4,000 frames, lifted code alone): RAM in every frame and the chip's own
@@ -174,7 +189,7 @@ Checked:
 Seen there, open:
 - a layer that is a single screen-sized backdrop (the sky before the final boss) has nothing to load beyond
   its width and leaves part of the right margin black;
-- objects still appear and are removed by the game's logic at the old edges (stage 5).
+- objects still appear and are removed by the game's logic at the old edges (stage 6).
 
 ## Native routines so far
 

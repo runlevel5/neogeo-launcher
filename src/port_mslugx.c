@@ -753,6 +753,16 @@ static void piece_queue(void)
     A[0] = V32(0x3F64);
     port_call(A[0] & 0xFFFFFF, 0xA044);
     if (!ng_logic32(D[7])) { rts(); return; }
+    /* wide view: an object without a parent ($38(A6); the world's objects have the camera, $10E968) is placed on the screen, not in
+       the world - the big letters of "mission start", the continue count. While the view is held at the world's
+       edge the original picture is not in its middle, so these move with the view. */
+    if (ngl_wide && !ng_r32(A[6] + 0x38)) {
+        int x = (int16_t)(D[0] >> 16), y = 496 - (int16_t)D[0], d = ngl_wide_shift;
+        /* in the HUD's rows at the top (the soldiers to choose from when joining in) they go to the edges with
+           the HUD: left of the time to the left edge, right of it to the right edge */
+        if (y >= 0 && y < 48 && video_wide_hud_on()) d += x < 8 * video_wide_hud_l ? -WIDE_X0 : x >= 8 * video_wide_hud_r ? WIDE_X0 : 0;
+        D[0] += (uint32_t)d << 16;
+    }
     A[0] = A[5] + 0x1948;
     if (V8(0x1946) & 0x80) A[0] = A[5] + 0x294E;
     A[4] = A[0] + 0x400;
@@ -1634,7 +1644,14 @@ static void bg_place(void)
     /* experiment NGL_BG_WIDE=1: all 32 columns get their height, so the plane shows over its whole width (the
        picture then differs from the original's video RAM; not for --port-check) */
     static int bg_wide = -1;
-    if (bg_wide < 0) bg_wide = getenv("NGL_BG_WIDE") != NULL || ngl_wide;
+    if (bg_wide < 0) {
+        bg_wide = getenv("NGL_BG_WIDE") != NULL || ngl_wide;
+        /* the HUD in the wide view: rows 3-5 (score, arms and bombs | time | second player) and 28-29 (prisoners,
+           credits) of the text layer; the time is in columns 18-21 */
+        video_wide_hud_rows = 7u << 3 | 3u << 28; video_wide_hud_l = 18; video_wide_hud_r = 22;
+        /* the HUD is there while the time is: its digits are the tiles $800-$81F and $900-$91F, palette 5 */
+        video_wide_hud_key_row = 3; video_wide_hud_key_mask = 0xFEE0; video_wide_hud_key = 0x5800;
+    }
     uint32_t a0 = A[0];
     if (!(ng_r8(a0 + 0x82) & 1)) { rts(); return; }
     /* wide view: the first layer (full parallax, map at the world's origin) tells where the world begins - its

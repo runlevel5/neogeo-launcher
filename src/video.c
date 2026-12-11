@@ -360,6 +360,16 @@ static inline uint16_t vram_at(uint16_t a, int px)
  * its own objects into the line's palette indexes after the sprites and before the text layer. nchip = sprites
  * of the video chip on that line (it shows 96 per line at most). */
 uint8_t video_host_spr[512];
+/* wide picture: the text layer's rows that hold the HUD (a bit per row) and the columns between which its
+   middle part lies; set by the game's port. The HUD is only spread while the cell at column hud_l of row
+   hud_key_row holds one of the HUD's own tiles ((word & hud_key_mask) == hud_key), so that other screens
+   which use these rows - a dialogue box, a title - stay as they are. */
+uint32_t video_wide_hud_rows; int video_wide_hud_l, video_wide_hud_r;
+int video_wide_hud_key_row; uint16_t video_wide_hud_key_mask, video_wide_hud_key;
+bool video_wide_hud_on(void)
+{
+    return video_wide_hud_rows && (ng->vram[0x7000 + video_wide_hud_l * 32 + video_wide_hud_key_row] & video_wide_hud_key_mask) == video_wide_hud_key;
+}
 void (*video_host_line)(int vpos, uint16_t *pix, uint16_t *own, int nchip);   /* own[x] = number of the chip's sprite there */
 static int act_count[4];
 static uint16_t sprown[2][512];
@@ -503,8 +513,8 @@ void video_render_line(int vpos, uint32_t *fb)
        at 448), from ngl_wide_shift - 64 on; the text layer over its middle, wherever the view is. The text
        layer's outermost columns, which games fill with black tiles to hide the picture's edges, are left out. */
     uint32_t *wl = ngl_wide ? &ngl_widebuf[(vpos - FIRST_VIS_LINE) * WIDE_W] : NULL;
-    static int wshift;
-    if (vpos == FIRST_VIS_LINE) wshift = ngl_wide_shift;     /* one view per picture */
+    static int wshift; static bool whud;
+    if (vpos == FIRST_VIS_LINE) { wshift = ngl_wide_shift; whud = video_wide_hud_on(); }   /* one view per picture */
     if (wl) for (int x = 0; x < WIDE_W; x++) wl[x] = back;
     if (!ng->video_enable) return;
 
@@ -538,6 +548,7 @@ void video_render_line(int vpos, uint32_t *fb)
     }
 
     static uint16_t fixl[SCREEN_W];                           /* the text layer alone, $FFFF = nothing */
+    bool gap = true;                                          /* the cells right of the middle part are empty */
     if (wl) {
         for (int x = 0; x < WIDE_W; x++) wl[x] = color_lut[pal[pix[(x - WIDE_X0 + wshift) & 0x1FF]]];
         memset(fixl, 0xFF, sizeof fixl);
@@ -573,6 +584,8 @@ void video_render_line(int vpos, uint32_t *fb)
             const uint8_t *bf = hle_board_fix();   /* the BIOS's FIX ROM (its US screen) */
             const uint8_t *td = bf ? &bf[((e & 0xFFF) * 32) & 0x1FFFF] : &ng->fix[(code * 32) & fmask];
             uint16_t pb = (uint16_t)((e >> 12) << 4);
+            if (wl && gap && col >= video_wide_hud_r && col < video_wide_hud_r + 4)
+                for (int b = 0; b < 32; b++) if (td[b]) { gap = false; break; }
             for (int k = (half & 1) * 4; k < (half & 1) * 4 + 4; k++) {
                 int c = fix_pixel(td, k, py);
                 if (c) { pix[col * 8 + k] = (uint16_t)(pb | c); if (wl) fixl[col * 8 + k] = (uint16_t)(pb | c); }
@@ -584,8 +597,17 @@ void video_render_line(int vpos, uint32_t *fb)
     if (nplog) for (int x = 0; x < SCREEN_W; x++) fb[x] = color_lut[pal_at(ng->pal_bank, pix[x], 14 + x)];
     else for (int x = 0; x < SCREEN_W; x++) fb[x] = color_lut[pal[pix[x]]];
 
-    if (wl && !ng->fix_disable)
-        for (int x = 8; x < SCREEN_W - 8; x++) if (fixl[x] != 0xFFFF) wl[WIDE_X0 + x] = color_lut[pal[fixl[x]]];
+    if (wl && !ng->fix_disable) {
+        /* a HUD row (video_wide_hud_rows) is spread: what is left of column hud_l goes to the left edge, what
+           is right of hud_r to the right edge, the middle stays. Only while the four cells from hud_r on are
+           empty, so that a line of text that runs through is not torn apart. */
+        bool spread = whud && gap && (video_wide_hud_rows >> ((vpos >> 3) & 31) & 1);
+        for (int x = 8; x < SCREEN_W - 8; x++) {
+            if (fixl[x] == 0xFFFF) continue;
+            int d = !spread ? 0 : (x >> 3) < video_wide_hud_l ? -WIDE_X0 : (x >> 3) >= video_wide_hud_r ? WIDE_X0 : 0;
+            wl[WIDE_X0 + x + d] = color_lut[pal[fixl[x]]];
+        }
+    }
     if (ng->shadow) {
         for (int x = 0; x < SCREEN_W; x++) fb[x] = (fb[x] >> 1 & 0x7F7F7F) | 0xFF000000u;
         if (wl) for (int x = 0; x < WIDE_W; x++) wl[x] = (wl[x] >> 1 & 0x7F7F7F) | 0xFF000000u;
